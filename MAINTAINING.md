@@ -5,6 +5,22 @@ At install time Dojo looks in this repo for a release named `<that tag>-kata<N>`
 machine's platform and variant. If there is none it installs the upstream build. So a missing release is
 never an error, but it silently drops the patches.
 
+## The automated way
+
+From the kata repo, `kata engines [engine] update build push pin` (or `/engines ...` in the console) runs the
+procedure below end to end for the engines you name, or all of them, on the machine you are on: it builds the
+variants of that machine (NVIDIA: cuda12, AMD or Intel: vulkan, Strix Halo: llama.cpp ROCm), adds them to the release
+`<tag>-kataN` and pins them in Dojo for that platform. Run it again from the other machines to add their variants.
+It is documented in `documentation/kata-cli-extension.md` of the kata repo; the scripts are `scripts/update.ps1`,
+`scripts/build-host.ps1` and `scripts/push.ps1`, and `scripts/lib/common.ps1` holds what they share. The manual steps
+below remain valid for a case the scripts do not cover (a patch to rebase, a build fix).
+
+Two rules of the scripts. An engine with no patches (today sd.cpp) is not built or published: Dojo installs the
+upstream release, so `build` only records what the machine pins. And a build made with `-CudaArchitectures` (a quick
+local test) is recorded as such and `push.ps1` refuses it: publish a build made without that parameter, which covers
+every architecture the installed nvcc knows. `update.ps1` only checks the patches against the clean tag (the git
+index of `_work/<engine>-<tag>`), so it can run while a build is compiling that folder.
+
 ## Publish a release
 
 The workflows build and publish every variant, so a release is complete without any manual upload:
