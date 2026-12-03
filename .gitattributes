@@ -1,0 +1,2 @@
+# UPSTREAM is read by PowerShell and Git on Windows (core.autocrlf): keep LF, no CRLF warnings
+*/UPSTREAM text eol=lf
