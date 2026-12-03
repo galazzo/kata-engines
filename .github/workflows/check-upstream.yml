@@ -20,6 +20,7 @@ jobs:
           echo "sd.cpp pinned: $pinned, newest upstream release: $latest" >> "$GITHUB_STEP_SUMMARY"
           git clone --quiet --depth 1 --branch "$latest" https://github.com/leejet/stable-diffusion.cpp.git /tmp/sd
           fail=0
+          shopt -s nullglob
           for patch in sd.cpp/patches/*.patch; do
             if git -C /tmp/sd apply --check "$GITHUB_WORKSPACE/$patch" 2>/dev/null; then
               echo "- applies: $patch" >> "$GITHUB_STEP_SUMMARY"
