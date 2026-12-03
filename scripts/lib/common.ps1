@@ -50,6 +50,32 @@ function Test-GhRelease([string]$Repo, [string]$Tag) {
     $LASTEXITCODE -eq 0
 }
 
+# The tag origin/main has in <engine>/UPSTREAM: the one every machine builds. Only `update.ps1 -Decide` changes it.
+# Throws when origin cannot be read; $null for an engine origin does not know yet.
+function Get-OriginTag([string]$Engine) {
+    git -C $script:Root fetch --quiet origin main 2>$null
+    if ($LASTEXITCODE) { throw 'cannot read origin (git fetch failed): the tag every machine builds is unknown' }
+    $text = git -C $script:Root show "origin/main:$Engine/UPSTREAM" 2>$null
+    if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; return $null }
+    $m = [regex]::Match(($text -join "`n"), '(?m)^tag=(\S+)')
+    if ($m.Success) { $m.Groups[1].Value } else { $null }
+}
+
+# Build and publish only the tag origin has, so that no machine drifts. Returns $false (and says what to do) otherwise.
+function Test-TagAligned([string]$Engine) {
+    $local = (Get-UpstreamInfo $Engine).tag
+    $origin = Get-OriginTag $Engine
+    if ($local -eq $origin) { return $true }
+    Write-Host "out of sync: $Engine/UPSTREAM here is $local, origin has $(if ($origin) { $origin } else { 'nothing' })."
+    Write-Host "  to take origin's tag:           git pull   (drop a local change first: git checkout -- $Engine/UPSTREAM)"
+    # offered only for a local tag that is newer: adopting an older one would move every machine back
+    $here = Get-TagVersion $Engine $local
+    if ($here -and (-not $origin -or $here -gt (Get-TagVersion $Engine $origin))) {
+        Write-Host "  to adopt $local for every machine: ./scripts/update.ps1 -Engine $Engine -Tag $local -Decide -Yes"
+    }
+    return $false
+}
+
 # Newest upstream tag that matches the engine's release rule and has a published GitHub release. Newer tags without a
 # release (the project's CI has not published it, or failed) are skipped; Skipped lists them so they are not a surprise.
 function Get-LatestUpstream([string]$Engine) {
@@ -68,11 +94,13 @@ function Get-LatestUpstream([string]$Engine) {
     throw "no published upstream release found for $Engine"
 }
 
-# When the commit a tag points to was made, local time (the date a git client shows); '?' when GitHub does not answer.
-function Get-TagDate([string]$Engine, [string]$Tag) {
-    $date = gh api "repos/$($script:Engines[$Engine].Github)/commits/$Tag" --jq '.commit.committer.date' 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $date) { return '?' }
-    ([datetimeoffset]$date).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
+# The commit a tag points to (the one a git client shows for that tag): short sha and local date. '?' when GitHub
+# does not answer.
+function Get-TagInfo([string]$Engine, [string]$Tag) {
+    $line = gh api "repos/$($script:Engines[$Engine].Github)/commits/$Tag" --jq '[.sha[0:7], .commit.committer.date] | @tsv' 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $line) { return [pscustomobject]@{ Commit = '?'; Date = '?' } }
+    $sha, $date = $line -split "`t"
+    [pscustomobject]@{ Commit = $sha; Date = ([datetimeoffset]$date).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
 }
 
 # Same clone as build.ps1 / build-llama-hip.ps1 make, so the build reuses it.

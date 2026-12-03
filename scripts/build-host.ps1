@@ -26,12 +26,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
 $Engine = Resolve-EngineName $Engine
 
+if (-not (Test-TagAligned $Engine)) { exit 4 }  # a dry run too: the real one would stop here
 $tag = (Get-UpstreamInfo $Engine).tag
 $state = Read-State $Engine
-$bad = @(if ($state.update) { $state.update.patches | Where-Object { $_.status -ne 'applies' } })
-if ($bad.Count -gt 0) {
-    throw "the last update of $Engine left patches that do not apply: fix them first (./scripts/update.ps1 -Engine $Engine)"
-}
 
 $targets = @(Get-HostTargets $Engine)
 $Variant = @($Variant | ForEach-Object { $_ -split ',' } | Where-Object { $_ })  # -File passes 'a,b' as one string

@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
 $Engine = Resolve-EngineName $Engine
 
+if (-not (Test-TagAligned $Engine)) { exit 4 }  # a dry run too: the real one would stop here
 $tag = (Get-UpstreamInfo $Engine).tag
 $state = Read-State $Engine
 if (-not $state.build -and $DryRun) { Write-Host 'dry run: would publish what the build step produced'; return }
