@@ -7,14 +7,15 @@ never an error, but it silently drops the patches.
 
 ## The automated way
 
-From the kata repo, `kata engines [engine] update --decide build push pin` (or `/engines ...` in the console) runs the
+From the kata repo, `kata engines [engine] update build push pin` (or `/engines ...` in the console) runs the
 procedure below end to end for the engines you name, or all of them, on the machine you are on: it builds the
 variants of that machine (NVIDIA: cuda12, AMD or Intel: vulkan, Strix Halo: llama.cpp ROCm), adds them to the release
 `<tag>-kataN` and pins them in Dojo for that platform. On the other machines `git pull`, then `build push pin`
-(without `--decide`) to add their variants.
+(without `update`) to add their variants.
 
-One tag for every machine: `<engine>/UPSTREAM` on origin/main. Only `update --decide` changes it (and pushes it);
-a plain `update` only reads, and `build` and `push` refuse a machine that differs from origin.
+One tag for every machine: `<engine>/UPSTREAM` on origin/main. `update` changes it (and pushes it) only after you
+answer yes to adopting a newer release, or with `--decide`; `build` and `push` refuse a machine that differs from
+origin.
 It is documented in `documentation/kata-cli-extension.md` of the kata repo; the scripts are `scripts/update.ps1`,
 `scripts/build-host.ps1` and `scripts/push.ps1`, and `scripts/lib/common.ps1` holds what they share. The manual steps
 below remain valid for a case the scripts do not cover (a patch to rebase, a build fix).

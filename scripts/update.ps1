@@ -11,7 +11,8 @@
 
   Exit codes: 0 done. 2: -Decide refused, a patch is already in upstream (delete it) or no longer applies (rebase it);
   -Force (without -Decide) moves the local tag to rebase it by hand. 4: this machine's UPSTREAM differs from origin.
-  10: -Plan found nothing to adopt.
+  10: -Plan found nothing to adopt. 11: -Offer found a newer release that can be adopted (its tag is in the state
+  file, check.newest).
 
 .EXAMPLE
   ./scripts/update.ps1 -Engine sd.cpp
@@ -24,6 +25,8 @@ param(
     [switch]$Yes,
     [switch]$DryRun,
     [switch]$Plan,
+    [switch]$Offer,
+    [switch]$Quiet,
     [switch]$Force,
     [switch]$AllowDirty
 )
@@ -48,8 +51,10 @@ if ($origin) { $rows += New-Row 'origin' $origin 'every machine builds this' }
 if (-not $aligned) { $rows += New-Row 'here' $current 'differs from origin' }
 $rows += New-Row $(if ($Tag) { 'asked' } else { 'newest' }) $latest $(if ($latest -eq $origin) { 'same as origin' } else { 'not adopted' })
 foreach ($t in $found.Skipped) { $rows += New-Row 'skipped' $t 'no release yet' }
-Write-Host "`n$Engine upstream (commit and date as GitHub shows them for the tag)"
-Write-Host ($rows | Format-Table -AutoSize | Out-String).TrimEnd()
+if (-not $Quiet) {
+    Write-Host "`n$Engine upstream (commit and date as GitHub shows them for the tag)"
+    Write-Host ($rows | Format-Table -AutoSize | Out-String).TrimEnd()
+}
 
 if ($Decide) {
     $toAdopt = $latest -ne $origin
@@ -70,9 +75,11 @@ if ($Decide) {
 
 $src = Ensure-Source $Engine $latest
 $patches = @(Test-Patches $Engine $src)
-Write-Host "`npatches"
-foreach ($p in $patches) { Write-Host ("  {0,-9} {1}" -f $p.status, $p.patch) }
-if (-not $patches) { Write-Host '  none (nothing to rebase)' }
+if (-not $Quiet) {
+    Write-Host "`npatches"
+    foreach ($p in $patches) { Write-Host ("  {0,-9} {1}" -f $p.status, $p.patch) }
+    if (-not $patches) { Write-Host '  none (nothing to rebase)' }
+}
 
 $attention = @($patches | Where-Object { $_.status -ne 'applies' })
 foreach ($p in $attention) {
@@ -101,6 +108,7 @@ if (-not $Decide) {
     }
     if ($latest -eq $origin) { Write-Host "result: aligned with origin ($origin), nothing newer. Nothing written to UPSTREAM." }
     elseif ($attention.Count -gt 0) { Write-Host "result: aligned with origin ($origin). $latest is newer but its patches need work before it can be adopted." }
+    elseif ($Offer -and -not $DryRun) { Write-Host "result: aligned with origin ($origin). $latest is newer and can be adopted."; exit 11 }
     else { Write-Host "result: aligned with origin ($origin). To move every machine to ${latest}: update with -Decide. Nothing written to UPSTREAM." }
     return
 }
