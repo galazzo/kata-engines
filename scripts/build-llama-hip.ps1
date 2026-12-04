@@ -62,6 +62,28 @@ $env:HIP_DEVICE_LIB_PATH = Join-Path $llvm 'amdgcn\bitcode'
 $env:LLVM_PATH = $llvm
 $env:PATH = "$rocmBin;$env:PATH"
 
+# The MSVC STL of VS 18 (_MSVC_STL_UPDATE 202604, toolset 14.51) defines constexpr isgreater/isless/... (float,
+# double) under clang. HIP makes constexpr functions implicitly __host__ __device__, so the __device__ copies in
+# clang's HIP math wrappers no longer compile ("__device__ function 'isgreater' cannot overload __host__ __device__
+# function"). When that STL is in use, its versions already run on the device (__builtin_*), so the wrapper copies
+# are skipped. The headers are patched in the throwaway ROCm environment only; older STLs are unaffected.
+$stlGuard = '#if !(defined(_MSVC_STL_UPDATE) && _MSVC_STL_UPDATE >= 202604L) /* kata-engines: MSVC STL constexpr compare */'
+$cmp = '(?:isgreater|isgreaterequal|isless|islessequal|islessgreater|isunordered)'
+$wrappers = @{
+    '__clang_cuda_math_forward_declares.h' = "(?m)^__DEVICE__ bool $cmp\((?:float, float|double, double)\);\r?\n"
+    '__clang_hip_cmath.h' = "(?m)^__DEVICE__ __CONSTEXPR__ bool $cmp\((?:float __x, float __y|double __x, double __y)\) \{\r?\n.*\r?\n\}\r?\n"
+}
+foreach ($name in $wrappers.Keys) {
+    $header = Get-Item (Join-Path $llvm "lib\clang\*\include\$name") -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $header) { throw "$name not found in $llvm" }
+    $text = [IO.File]::ReadAllText($header.FullName)
+    if ($text.Contains($stlGuard)) { continue }
+    $patched = [regex]::Replace($text, $wrappers[$name], { param($m) "$stlGuard`n$($m.Value)#endif`n" })
+    if ($patched -eq $text) { throw "$name changed upstream: the MSVC STL compare patch no longer applies" }
+    [IO.File]::WriteAllText($header.FullName, $patched)
+    Write-Host "patched $($header.Name) for the MSVC STL constexpr compare functions"
+}
+
 $build = Join-Path $src 'build-hip'
 cmake -S $src -B $build -G Ninja `
     "-DCMAKE_PREFIX_PATH=$rocm" "-DHIP_PATH=$rocm" `
