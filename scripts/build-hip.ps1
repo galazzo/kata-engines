@@ -95,7 +95,7 @@ $engineDefines = if ($sd) {
 } else {
     '-DBUILD_SHARED_LIBS=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DGGML_HIP=ON', '-DGGML_RPC=ON'
 }
-$targets = if ($sd) { 'all' } else { 'llama-server', 'llama-bench', 'llama-cli' }
+$targets = @(if ($sd) { 'all' } else { 'llama-server', 'llama-bench', 'llama-cli' })
 
 $build = Join-Path $src 'build-hip'
 cmake -S $src -B $build -G Ninja `
