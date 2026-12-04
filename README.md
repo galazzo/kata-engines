@@ -13,7 +13,7 @@ sd.cpp/
   patches/            one patch per problem, applied in file name order
 llama.cpp/            no patches; builds the AMD ROCm variant that upstream does not publish
 scripts/build.ps1     clone the tag, apply the patches, build, zip (sd.cpp, audio.cpp)
-scripts/build-llama-hip.ps1   llama.cpp for one AMD architecture (ROCm), with its runtime
+scripts/build-hip.ps1   llama.cpp or sd.cpp for one AMD architecture (ROCm), with its runtime
 .github/workflows/    publishes a release `<upstream tag>-kata<N>`
 ```
 
@@ -48,22 +48,25 @@ Visual Studio developer shell with the Vulkan SDK installed.
 ./scripts/build.ps1 -Engine audio.cpp -Variant vulkan
 ```
 
-### llama.cpp for AMD (ROCm)
+### AMD (ROCm)
 
 Upstream publishes a ROCm zip without the ROCm runtime, which needs an installed HIP SDK and is slower than a
-build made for one architecture. `build-llama-hip.ps1` builds the pinned tag for a single architecture and packs
+build made for one architecture. `build-hip.ps1` builds the pinned tag for a single architecture and packs
 it with the ROCm runtime, so the user installs nothing. The compiler, the HIP headers and the runtime all come
 from the AMD ROCm wheels (`rocm[libraries,devel]` plus `rocm-sdk-device-<gpu target>`, the recipe of upstream's own
 Windows ROCm release), so no HIP SDK installer is needed:
 
 ```powershell
-./scripts/build-llama-hip.ps1 -GpuTarget gfx1151   # AMD Strix Halo (Ryzen AI MAX)
+./scripts/build-hip.ps1 -GpuTarget gfx1151                  # llama.cpp, AMD Strix Halo (Ryzen AI MAX)
+./scripts/build-hip.ps1 -Engine sd.cpp -GpuTarget gfx1151   # sd.cpp, with the patches of sd.cpp/patches
 ```
 
 It needs the Visual Studio 2022 build tools: the ROCm 10 clang does not compile against the Visual Studio 2026
-headers, so on a machine that only has 2026 use the `release-llama-cpp` workflow, which runs on `windows-2022`.
+headers, so on a machine that only has 2026 use the `release-llama-cpp` or `release-sd-cpp` workflow, which run on
+`windows-2022`.
 
-The asset is `llama-<tag>-bin-win-rocm-gfx1151-x64.zip`, matched by Dojo's `rocm-gfx1151` variant. On an
+The assets are `llama-<tag>-bin-win-rocm-gfx1151-x64.zip` and `sd-master-<sha>-bin-win-rocm-gfx1151-x64.zip`,
+matched by Dojo's `rocm-gfx1151` variant. On an
 AMD Ryzen AI MAX+ 395 with Qwen3.8-27B Q4_K_XL it processes the prompt at about 330 tokens/s, against 262 for the
 upstream ROCm zip and 218 for the upstream Vulkan one (generation is memory bound, about 11 tokens/s on all).
 

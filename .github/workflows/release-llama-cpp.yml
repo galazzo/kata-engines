@@ -50,7 +50,7 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          ./scripts/build-llama-hip.ps1 -GpuTarget gfx1151 -Revision ${{ inputs.revision }}
+          ./scripts/build-hip.ps1 -GpuTarget gfx1151 -Revision ${{ inputs.revision }}
       - name: Check the package (the runner has no AMD GPU, so only its content)
         shell: pwsh
         run: |

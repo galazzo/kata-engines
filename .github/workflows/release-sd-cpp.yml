@@ -13,7 +13,7 @@ on:
       variants:
         description: "which builds to run"
         type: choice
-        options: [all, cuda12, vulkan]
+        options: [all, cuda12, vulkan, rocm-gfx1151]
         default: all
 
 jobs:
@@ -96,3 +96,41 @@ jobs:
         run: |
           $tag = ((Get-Content sd.cpp/UPSTREAM) -match '^tag=')[0].Substring(4) + "-kata${{ inputs.revision }}"
           gh release upload $tag (Get-ChildItem dist/*.zip).FullName --clobber
+
+  windows-rocm-gfx1151:
+    needs: release
+    if: ${{ inputs.variants == 'all' || inputs.variants == 'rocm-gfx1151' }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Ninja and uv
+        shell: pwsh
+        run: |
+          choco install ninja -y
+          python -m pip install uv
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          ./scripts/build-hip.ps1 -Engine sd.cpp -GpuTarget gfx1151 -Revision ${{ inputs.revision }}
+      - name: Check the package (the runner has no AMD GPU, so only its content)
+        shell: pwsh
+        run: |
+          $zip = (Get-ChildItem dist/sd-master-*-rocm-gfx1151-x64.zip).FullName
+          Expand-Archive $zip check
+          foreach ($file in 'sd-server.exe', 'sd-cli.exe', 'ggml-hip.dll', 'amdhip64_7.dll', 'hipblas.dll', 'rocblas.dll', 'rocsolver.dll', 'dojo-capabilities.json', '.kpack/blas_lib_gfx1151.kpack', 'rocblas/library/gfx1151') {
+            if (-not (Test-Path "check/$file")) { throw "missing $file in $zip" }
+          }
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = ((Get-Content sd.cpp/UPSTREAM) -match '^tag=')[0].Substring(4) + "-kata${{ inputs.revision }}"
+          gh release upload $tag (Get-ChildItem dist/*.zip).FullName --clobber
+

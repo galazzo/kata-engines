@@ -1,18 +1,21 @@
 <#
 .SYNOPSIS
-  Builds llama.cpp from its pinned upstream tag for one AMD GPU architecture (ROCm/HIP) and packs it with the
-  ROCm runtime, so the machine needs no HIP SDK.
+  Builds llama.cpp or sd.cpp from its pinned upstream tag, with the patches of this repo, for one AMD GPU
+  architecture (ROCm/HIP) and packs it with the ROCm runtime, so the machine needs no HIP SDK.
 
 .EXAMPLE
-  ./scripts/build-llama-hip.ps1 -GpuTarget gfx1151 -Revision 1
+  ./scripts/build-hip.ps1 -GpuTarget gfx1151 -Revision 1
+  ./scripts/build-hip.ps1 -Engine sd.cpp -GpuTarget gfx1151
 
-Output: dist/llama-<tag>-bin-win-rocm-<gpu target>-x64.zip, the asset Dojo's `rocm-<gpu target>` variant matches.
+Output: dist/llama-<tag>-bin-win-rocm-<gpu target>-x64.zip or dist/sd-master-<sha>-bin-win-rocm-<gpu target>-x64.zip,
+the asset Dojo's `rocm-<gpu target>` variant matches.
 Run it from a Visual Studio developer shell (cl.exe for the Windows headers, Ninja, uv on PATH).
 The compiler, the HIP headers and the runtime shipped in the zip all come from the AMD ROCm wheels
 (`rocm[libraries,devel]`, the same recipe as upstream llama.cpp's Windows ROCm release), installed in a throwaway
 environment: no HIP SDK installer is needed, locally or in CI.
 #>
 param(
+    [ValidateSet('llama.cpp', 'sd.cpp')][string]$Engine = 'llama.cpp',
     [string]$GpuTarget = 'gfx1151',
     [string]$RocmVersion = '10.0.0',
     [string]$RocmIndex = 'https://stable.repo.amd.com/rocm/whl-next/',
@@ -25,18 +28,21 @@ $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'run this from a Visual Studio developer shell' }
 
 $upstream = @{}
-Get-Content (Join-Path $root 'llama.cpp\UPSTREAM') | ForEach-Object {
+Get-Content (Join-Path $root "$Engine\UPSTREAM") | ForEach-Object {
     if ($_ -match '^\s*(\w+)=(.+)$') { $upstream[$Matches[1]] = $Matches[2].Trim() }
 }
-$src = Join-Path $WorkDir "llama.cpp-$($upstream.tag)"
+$sd = $Engine -eq 'sd.cpp'
+$src = Join-Path $WorkDir "$Engine-$($upstream.tag)"
 if (-not (Test-Path $src)) {
-    git clone --depth 1 --branch $upstream.tag $upstream.repo $src
+    $submodules = if ($sd) { '--recurse-submodules', '--shallow-submodules' }
+    # core.longpaths: some submodules of sd.cpp have paths over the 260 characters of Windows.
+    git -c core.longpaths=true clone --depth 1 --branch $upstream.tag @submodules $upstream.repo $src
     if ($LASTEXITCODE) { Remove-Item -Recurse -Force $src -ErrorAction SilentlyContinue; throw 'clone failed' }
 }
 git -C $src reset --hard --quiet
 git -C $src clean -fdx --quiet -e build-hip
 
-foreach ($patch in Get-ChildItem (Join-Path $root 'llama.cpp\patches\*.patch') -ErrorAction SilentlyContinue | Sort-Object Name) {
+foreach ($patch in Get-ChildItem (Join-Path $root "$Engine\patches\*.patch") -ErrorAction SilentlyContinue | Sort-Object Name) {
     git -C $src apply --check $patch.FullName
     if ($LASTEXITCODE) { throw "$($patch.Name) does not apply to $($upstream.tag)" }
     git -C $src apply $patch.FullName
@@ -84,25 +90,33 @@ foreach ($name in $wrappers.Keys) {
     Write-Host "patched $($header.Name) for the MSVC STL constexpr compare functions"
 }
 
+$engineDefines = if ($sd) {
+    '-DSD_HIPBLAS=ON', '-DSD_BUILD_SHARED_LIBS=ON', '-DSD_BUILD_SHARED_GGML_LIB=ON'
+} else {
+    '-DBUILD_SHARED_LIBS=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DGGML_HIP=ON', '-DGGML_RPC=ON'
+}
+$targets = if ($sd) { 'all' } else { 'llama-server', 'llama-bench', 'llama-cli' }
+
 $build = Join-Path $src 'build-hip'
 cmake -S $src -B $build -G Ninja `
     "-DCMAKE_PREFIX_PATH=$rocm" "-DHIP_PATH=$rocm" `
     "-DCMAKE_C_COMPILER=$(Join-Path $llvm 'bin\clang.exe')" "-DCMAKE_CXX_COMPILER=$(Join-Path $llvm 'bin\clang++.exe')" `
     "-DCMAKE_HIP_COMPILER=$(Join-Path $llvm 'bin\clang.exe')" '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types' `
-    -DCMAKE_BUILD_TYPE=Release "-DGPU_TARGETS=$GpuTarget" "-DAMDGPU_TARGETS=$GpuTarget" -DBUILD_SHARED_LIBS=ON `
-    -DLLAMA_BUILD_TESTS=OFF -DGGML_HIP=ON -DGGML_HIP_ROCWMMA_FATTN=OFF -DGGML_CUDA_FORCE_CUBLAS=OFF -DGGML_RPC=ON `
-    -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON
+    -DCMAKE_BUILD_TYPE=Release "-DGPU_TARGETS=$GpuTarget" "-DAMDGPU_TARGETS=$GpuTarget" `
+    -DGGML_HIP_ROCWMMA_FATTN=OFF -DGGML_CUDA_FORCE_CUBLAS=OFF `
+    -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON @engineDefines
 if ($LASTEXITCODE) { throw 'configure failed' }
-cmake --build $build --target llama-server llama-bench llama-cli
+cmake --build $build --target @targets
 if ($LASTEXITCODE) { throw 'build failed' }
 
 $sp = Join-Path $rocmEnv 'Lib\site-packages'
 $core = Join-Path $sp '_rocm_sdk_core'
 $libs = Join-Path $sp '_rocm_sdk_libraries'
-$stage = Join-Path $WorkDir "stage-llama-$GpuTarget"
+$stage = Join-Path $WorkDir "stage-$Engine-$GpuTarget"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item (Join-Path $build 'bin\*') $stage -Recurse
+$bin = if (Test-Path (Join-Path $build 'bin\Release')) { Join-Path $build 'bin\Release' } else { Join-Path $build 'bin' }
+Copy-Item (Join-Path $bin '*') $stage -Recurse
 foreach ($dll in 'amd_comgr*.dll', 'amdhip64*.dll', 'rocm_kpack.dll', 'hiprtc*.dll') { Copy-Item (Join-Path $core "bin\$dll") $stage }
 foreach ($dll in 'hipblas.dll', 'rocblas.dll', 'rocsolver.dll', 'libhipblaslt.dll') { Copy-Item (Join-Path $libs "bin\$dll") $stage }
 # Whatever else these DLLs need from the wheels (it changes between ROCm releases, e.g. origami.dll in 10.0).
@@ -144,18 +158,24 @@ $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64\Microsoft.VC*.CRT') -
 Copy-Item (Join-Path $crt.FullName '*.dll') $stage
 $licenses = Join-Path $stage 'licenses'
 New-Item -ItemType Directory -Force $licenses | Out-Null
-Copy-Item (Join-Path $src 'LICENSE') (Join-Path $licenses 'llama.cpp.txt')
+$name = if ($sd) { 'stable-diffusion.cpp' } else { 'llama.cpp' }
+Copy-Item (Join-Path $src 'LICENSE') (Join-Path $licenses "$name.txt")
+if ($sd) {
+    Copy-Item (Join-Path $src 'ggml\LICENSE') (Join-Path $licenses 'ggml.txt')
+    Copy-Item (Join-Path $root 'sd.cpp\capabilities.json') (Join-Path $stage 'dojo-capabilities.json')
+}
 foreach ($pair in @(@($core, 'rocm-core'), @($libs, 'rocm-libraries'))) {
     $doc = Join-Path $pair[0] 'share\doc'
     if (Test-Path $doc) { Copy-Item $doc (Join-Path $licenses $pair[1]) -Recurse }
 }
 @"
-llama.cpp $($upstream.tag) for AMD $GpuTarget (ROCm/HIP), built by kata-engines.
+$name $($upstream.tag) for AMD $GpuTarget (ROCm/HIP), built by kata-engines.
 The ROCm runtime ($RocmVersion) is included: no HIP SDK is needed. Other GPU architectures are not supported by this build.
 "@ | Set-Content (Join-Path $stage 'README.txt')
 
 New-Item -ItemType Directory -Force $DistDir | Out-Null
-$asset = Join-Path $DistDir "llama-$($upstream.tag)-bin-win-rocm-$GpuTarget-x64.zip"
+$assetName = if ($sd) { "sd-master-$((git -C $src rev-parse --short=7 HEAD).Trim())" } else { "llama-$($upstream.tag)" }
+$asset = Join-Path $DistDir "$assetName-bin-win-rocm-$GpuTarget-x64.zip"
 Remove-Item $asset -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $asset
 Write-Host "built $asset (release tag $($upstream.tag)-kata$Revision)"

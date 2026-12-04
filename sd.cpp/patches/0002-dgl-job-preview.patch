@@ -1,0 +1,125 @@
+sd-server: previews for script (DGL) jobs
+
+POST /sdcpp/v1/dgl/jobs now reads `preview` and `preview_interval`, and the job registers the DGL preview
+callback, so a poll carries `preview` like an img_gen job. The script has to pass `observer = preview()` to
+`sample`. Without `preview` in the request nothing changes.
+
+diff --git a/examples/server/async_jobs.cpp b/examples/server/async_jobs.cpp
+index 2b05a9f..914c78f 100644
+--- a/examples/server/async_jobs.cpp
++++ b/examples/server/async_jobs.cpp
+@@ -54,19 +54,16 @@ public:
+     }
+ };
+ 
+-static void preview_callback(int step, int frame_count, const sd_tensor_t* const* tensors, bool is_noisy, void* data) {
++static void store_preview(AsyncGenerationJob& job, const sd_preview_info_t& info, int step, int frame_count, const sd_tensor_t* const* tensors) {
+     std::vector<SDImage> views;
+     for (int i = 0; i < frame_count; ++i)
+         views.push_back(tensor_image_view(tensors[i]));
+     SDImage* frames = views.data();
+-    (void)is_noisy;
+     if (frame_count <= 0 || frames == nullptr || frames[0].data == nullptr) {
+         return;
+     }
+ 
+-    AsyncGenerationJob* job      = static_cast<AsyncGenerationJob*>(data);
+-    const SDImage& frame         = frames[0];
+-    const sd_preview_info_t info = sd_get_preview_info();
++    const SDImage& frame = frames[0];
+ 
+     auto image_bytes = encode_image_to_vector(EncodedImageFormat::PNG,
+                                               frame.data,
+@@ -80,11 +77,22 @@ static void preview_callback(int step, int frame_count, const sd_tensor_t* const
+     }
+ 
+     std::string b64 = base64_encode(image_bytes);
+-    std::lock_guard<std::mutex> lock(job->preview_mutex);
+-    job->preview_b64         = std::move(b64);
+-    job->preview_step        = step < 0 ? -step : step;
+-    job->preview_pass        = info.sample_pass;
+-    job->preview_total_steps = info.total_steps;
++    std::lock_guard<std::mutex> lock(job.preview_mutex);
++    job.preview_b64         = std::move(b64);
++    job.preview_step        = step < 0 ? -step : step;
++    job.preview_pass        = info.sample_pass;
++    job.preview_total_steps = info.total_steps;
++}
++
++static void preview_callback(int step, int frame_count, const sd_tensor_t* const* tensors, bool is_noisy, void* data) {
++    (void)is_noisy;
++    store_preview(*static_cast<AsyncGenerationJob*>(data), sd_get_preview_info(), step, frame_count, tensors);
++}
++
++// A script run reports its previews on its own context, with the pass information alongside.
++static void dgl_preview_callback(const sd_preview_info_t* info, int step, int frame_count, const sd_tensor_t* const* tensors, bool is_noisy, void* data) {
++    (void)is_noisy;
++    store_preview(*static_cast<AsyncGenerationJob*>(data), *info, step, frame_count, tensors);
+ }
+ 
+ static void clear_preview_callback() {
+@@ -163,9 +171,16 @@ public:
+     DglJobProgressGuard(sd_dgl_ctx_t* ctx, AsyncGenerationJob& job) : ctx_(ctx) {
+         if (sd_dgl_ctx_set_progress_callback(ctx_, job_progress_callback, &job) != SD_STATUS_OK)
+             throw std::runtime_error(sd_dgl_error());
++        if (job.dgl_preview_mode != "none") {
++            const int interval = job.dgl_preview_interval > 0 ? job.dgl_preview_interval : 1;
++            if (sd_dgl_ctx_set_preview_callback(ctx_, dgl_preview_callback, job.dgl_preview_mode.c_str(), interval, true, false, &job) != SD_STATUS_OK)
++                LOG_WARN("could not set DGL job preview callback: %s", sd_dgl_error());
++        }
+     }
+ 
+     ~DglJobProgressGuard() {
++        if (sd_dgl_ctx_set_preview_callback(ctx_, nullptr, "none", 1, false, false, nullptr) != SD_STATUS_OK)
++            LOG_WARN("could not clear DGL job preview callback: %s", sd_dgl_error());
+         if (sd_dgl_ctx_set_progress_callback(ctx_, nullptr, nullptr) != SD_STATUS_OK)
+             LOG_WARN("could not clear DGL job progress callback: %s", sd_dgl_error());
+     }
+diff --git a/examples/server/async_jobs.h b/examples/server/async_jobs.h
+index 11a07e3..a05d492 100644
+--- a/examples/server/async_jobs.h
++++ b/examples/server/async_jobs.h
+@@ -66,6 +66,8 @@ struct AsyncGenerationJob {
+     std::string dgl_source;
+     std::vector<DglJobInput> dgl_inputs;
+     bool dgl_allow_download = false;
++    std::string dgl_preview_mode = "none";
++    int dgl_preview_interval     = 1;
+     json dgl_result_info;
+     std::vector<std::string> result_images_b64;
+     json result_generation_info;
+diff --git a/examples/server/routes_dgl.cpp b/examples/server/routes_dgl.cpp
+index 9e648fe..5f806d0 100644
+--- a/examples/server/routes_dgl.cpp
++++ b/examples/server/routes_dgl.cpp
+@@ -195,6 +195,8 @@ void register_dgl_endpoints(httplib::Server& svr, ServerRuntime& runtime) {
+     svr.Post("/sdcpp/v1/dgl/jobs", with_dgl_errors([&runtime](const Request& req, Response& res) {
+                  std::string source;
+                  std::vector<DglJobInput> inputs;
++                 std::string preview_mode = "none";
++                 int preview_interval     = 1;
+                  try {
+                      auto body = json::parse(req.body);
+                      source    = std::move(body.at("source").get_ref<std::string&>());
+@@ -204,6 +206,12 @@ void register_dgl_endpoints(httplib::Server& svr, ServerRuntime& runtime) {
+                      }
+                      if (body.contains("inputs"))
+                          inputs = parse_dgl_inputs(body.at("inputs"));
++                     preview_mode     = body.value("preview", preview_mode);
++                     preview_interval = body.value("preview_interval", preview_interval);
++                     if (preview_mode != "none" && preview_mode != "proj" && preview_mode != "tae" && preview_mode != "vae") {
++                         send_error(res, 400, "preview must be none, proj, tae or vae");
++                         return;
++                     }
+                  } catch (const std::invalid_argument& error) {
+                      send_error(res, 400, error.what());
+                      return;
+@@ -218,6 +226,8 @@ void register_dgl_endpoints(httplib::Server& svr, ServerRuntime& runtime) {
+                  job->kind                    = AsyncJobKind::Dgl;
+                  job->dgl_source              = std::move(source);
+                  job->dgl_inputs              = std::move(inputs);
++                 job->dgl_preview_mode        = std::move(preview_mode);
++                 job->dgl_preview_interval    = preview_interval;
+                  const auto origin            = req.get_header_value("Origin");
+                  const bool loopback          = req.remote_addr == "127.0.0.1" || req.remote_addr == "::1" ||
+                                                 req.remote_addr == "::ffff:127.0.0.1";

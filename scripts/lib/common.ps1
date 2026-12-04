@@ -111,7 +111,7 @@ function Get-TagInfo([string]$Engine, [string]$Tag) {
     [pscustomobject]@{ Commit = $sha; Date = ([datetimeoffset]$date).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
 }
 
-# Same clone as build.ps1 / build-llama-hip.ps1 make, so the build reuses it.
+# Same clone as build.ps1 / build-hip.ps1 make, so the build reuses it.
 function Ensure-Source([string]$Engine, [string]$Tag) {
     $up = Get-UpstreamInfo $Engine
     $src = Join-Path $script:WorkDir "$Engine-$Tag"
@@ -203,11 +203,12 @@ function Get-HostTargets([string]$Engine) {
     $t = @()
     if ($Engine -eq 'llama.cpp') {
         if ($nvidia) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'cuda12'; Dojo = 'cuda'; Build = $false; Script = $null } }
-        if ($strix) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'rocm-gfx1151'; Dojo = 'rocm-gfx1151'; Build = $true; Script = 'build-llama-hip.ps1' } }
+        if ($strix) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'rocm-gfx1151'; Dojo = 'rocm-gfx1151'; Build = $true; Script = 'build-hip.ps1' } }
         if (($amd -and -not $strix) -or $intel) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'vulkan'; Dojo = 'vulkan'; Build = $false; Script = $null } }
     } else {
         if ($nvidia) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'cuda12'; Dojo = 'cuda'; Build = $true; Script = 'build.ps1' } }
         if ($amd -or $intel) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'vulkan'; Dojo = 'vulkan'; Build = $true; Script = 'build.ps1' } }
+        if ($Engine -eq 'sd.cpp' -and $strix) { $t += [pscustomobject]@{ Platform = $platform; Variant = 'rocm-gfx1151'; Dojo = 'rocm-gfx1151'; Build = $true; Script = 'build-hip.ps1' } }
     }
     if (-not $t) { throw "no GPU of a supported vendor found on this machine ($($gpus -join ', ')); pass -Variant" }
     $t

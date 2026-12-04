@@ -9,7 +9,7 @@ never an error, but it silently drops the patches.
 
 From the kata repo, `kata engines [engine] update build push pin` (or `/engines ...` in the console) runs the
 procedure below end to end for the engines you name, or all of them, on the machine you are on: it builds the
-variants of that machine (NVIDIA: cuda12, AMD or Intel: vulkan, Strix Halo: llama.cpp ROCm), adds them to the release
+variants of that machine (NVIDIA: cuda12, AMD or Intel: vulkan, Strix Halo: llama.cpp and sd.cpp ROCm), adds them to the release
 `<tag>-kataN` and pins them in Dojo for that platform. On the other machines `git pull`, then `build test push pin`
 (without `update`) to add their variants.
 
@@ -33,7 +33,7 @@ Test cases live in `tests/<engine>/` and run with `kata engines [engine] test`: 
 The workflows build and publish every variant, so a release is complete without any manual upload:
 
 ```powershell
-gh workflow run release-sd-cpp.yml -R galazzo/kata-engines -f revision=1            # cuda12 and vulkan
+gh workflow run release-sd-cpp.yml -R galazzo/kata-engines -f revision=1            # cuda12, vulkan, ROCm gfx1151
 gh workflow run release-audio-cpp.yml -R galazzo/kata-engines -f revision=1         # cuda12 and vulkan
 gh workflow run release-llama-cpp.yml -R galazzo/kata-engines -f revision=1         # ROCm gfx1151
 gh run watch -R galazzo/kata-engines

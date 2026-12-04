@@ -1,0 +1,195 @@
+sd.cpp: add the DPM++ 3M SDE sampler (dpm++3m_sde)
+
+Port of k-diffusion sample_dpmpp_3m_sde. It draws its noise from the Brownian tree the engine already has for
+dpm++2m_sde_bt, as k-diffusion does; eta defaults to 1. Model pages recommend it with the exponential scheduler.
+The new method is appended after the existing ones, so no value is renumbered.
+
+diff --git a/docs/guides/sampling.md b/docs/guides/sampling.md
+index d89ecfa..b932f54 100644
+--- a/docs/guides/sampling.md
++++ b/docs/guides/sampling.md
+@@ -84,6 +84,7 @@ sampler or guidance configuration.
+ | Euler GE (gradient estimation) | `euler_ge` |
+ | DPM++ 2M SDE | `dpm++2m_sde` |
+ | DPM++ 2M SDE with Brownian tree noise | `dpm++2m_sde_bt` |
++| DPM++ 3M SDE (Brownian tree noise) | `dpm++3m_sde` |
+ | LMS | `lms` |
+ 
+ ## Schedulers
+diff --git a/examples/common/common.cpp b/examples/common/common.cpp
+index 9d0bbdd..542cc46 100644
+--- a/examples/common/common.cpp
++++ b/examples/common/common.cpp
+@@ -1216,7 +1216,7 @@ ArgOptions SDGenerationParams::get_options() {
+          &sample_params.guidance.distilled_guidance},
+         {"",
+          "--eta",
+-         "noise multiplier (default: 0 for ddim_trailing, tcd, res_multistep and res_2s; 1 for euler_a, er_sde, dpm++2s_a, dpm++2m_sde and dpm++2m_sde_bt)",
++         "noise multiplier (default: 0 for ddim_trailing, tcd, res_multistep and res_2s; 1 for euler_a, er_sde, dpm++2s_a, dpm++2m_sde, dpm++2m_sde_bt and dpm++3m_sde)",
+          &sample_params.eta},
+         {"",
+          "--flow-shift",
+diff --git a/examples/common/options.h b/examples/common/options.h
+index 3b86032..7df166b 100644
+--- a/examples/common/options.h
++++ b/examples/common/options.h
+@@ -144,6 +144,7 @@ namespace example_options {
+         "dpm++2m_sde",
+         "dpm++2m_sde_bt",
+         "lms",
++        "dpm++3m_sde",
+     };
+ 
+     inline constexpr const char* schedulers[] = {
+diff --git a/examples/server/routes_sdapi.cpp b/examples/server/routes_sdapi.cpp
+index a725174..76d58da 100644
+--- a/examples/server/routes_sdapi.cpp
++++ b/examples/server/routes_sdapi.cpp
+@@ -65,6 +65,8 @@ static std::string get_sdapi_sample_method(std::string name) {
+         {"dpm++ 2m", "dpm++2m"},
+         {"k_dpmpp_2m", "dpm++2m"},
+         {"dpm++ 2m sde", "dpm++2m_sde"},
++        {"dpm++ 3m sde", "dpm++3m_sde"},
++        {"k_dpmpp_3m_sde", "dpm++3m_sde"},
+         {"k_dpmpp_2m_sde", "dpm++2m_sde"},
+         {"dpm++ 2m sde gpu", "dpm++2m_sde_bt"},
+         {"k_dpmpp_2m_sde_gpu", "dpm++2m_sde_bt"},
+diff --git a/src/api/generation_metadata.cpp b/src/api/generation_metadata.cpp
+index 386ad9b..d6fcd0d 100644
+--- a/src/api/generation_metadata.cpp
++++ b/src/api/generation_metadata.cpp
+@@ -163,7 +163,7 @@ namespace sd::api {
+             for (const auto& [key, label] : std::map<std::string, std::string>{{"steps", "Steps"}, {"cfg_scale", "CFG scale"}, {"seed", "Seed"}, {"eta", "Eta"}, {"strength", "Denoising strength"}})
+                 if (info.contains(key))
+                     field(label, info.at(key));
+-            const std::map<std::string, std::string> samplers{{"euler", "Euler"}, {"euler_a", "Euler a"}, {"heun", "Heun"}, {"dpm2", "DPM2"}, {"dpm++2s_a", "DPM++ 2S a"}, {"dpm++2m", "DPM++ 2M"}, {"dpm++2m_sde", "DPM++ 2M SDE"}, {"lcm", "LCM"}};
++            const std::map<std::string, std::string> samplers{{"euler", "Euler"}, {"euler_a", "Euler a"}, {"heun", "Heun"}, {"dpm2", "DPM2"}, {"dpm++2s_a", "DPM++ 2S a"}, {"dpm++2m", "DPM++ 2M"}, {"dpm++2m_sde", "DPM++ 2M SDE"}, {"dpm++3m_sde", "DPM++ 3M SDE"}, {"lcm", "LCM"}};
+             const std::map<std::string, std::string> schedulers{{"discrete", "Normal"}, {"karras", "Karras"}, {"exponential", "Exponential"}, {"sgm_uniform", "SGM Uniform"}, {"simple", "Simple"}, {"ddim_uniform", "DDIM"}, {"beta", "Beta"}};
+             for (const auto& [key, label, unknown, names] : {std::tuple{"method", "Sampler", "SDCPP Sampler", &samplers}, {"scheduler", "Schedule type", "SDCPP Schedule", &schedulers}})
+                 if (info.contains(key)) {
+diff --git a/src/api/generation_program.cpp b/src/api/generation_program.cpp
+index 30cb658..eb5a946 100644
+--- a/src/api/generation_program.cpp
++++ b/src/api/generation_program.cpp
+@@ -219,7 +219,7 @@ namespace sd::api {
+                                                   {"circular_x", image.circular_x},
+                                                   {"circular_y", image.circular_y}});
+         const double eta             = std::isfinite(image.sample_params.eta) ? image.sample_params.eta : definition.version == VERSION_HIDREAM_O1                                                                                                                                                                                        ? 8.0
+-                                                                                                      : method == EULER_A_SAMPLE_METHOD || method == DPMPP2S_A_SAMPLE_METHOD || method == ER_SDE_SAMPLE_METHOD || method == EULER_A_CFG_PP_SAMPLE_METHOD || method == DPMPP2M_SDE_SAMPLE_METHOD || method == DPMPP2M_SDE_BT_SAMPLE_METHOD ? 1.0
++                                                                                                      : method == EULER_A_SAMPLE_METHOD || method == DPMPP2S_A_SAMPLE_METHOD || method == ER_SDE_SAMPLE_METHOD || method == EULER_A_CFG_PP_SAMPLE_METHOD || method == DPMPP2M_SDE_SAMPLE_METHOD || method == DPMPP2M_SDE_BT_SAMPLE_METHOD || method == DPMPP3M_SDE_SAMPLE_METHOD ? 1.0
+                                                                                                                                                                                                                                                                                                                                           : 0.0;
+         auto values                  = components.values;
+         values.update({{"prompt", text(image.prompt)}, {"negative_prompt", text(image.negative_prompt)}, {"seed", seed}, {"width", image.width}, {"height", image.height}, {"steps", image.sample_params.sample_steps}, {"cfg_scale", image.sample_params.guidance.txt_cfg}, {"method", sd_sample_method_name(method)}, {"scheduler", sd_scheduler_name(scheduler)}, {"eta", eta}, {"rng_type", sd_rng_type_name(settings.rng_type)}});
+diff --git a/src/core/option_types.cpp b/src/core/option_types.cpp
+index 83e46c6..1f43f68 100644
+--- a/src/core/option_types.cpp
++++ b/src/core/option_types.cpp
+@@ -46,6 +46,7 @@ static constexpr const char* sample_method_to_str[] = {
+     "dpm++2m_sde",
+     "dpm++2m_sde_bt",
+     "lms",
++    "dpm++3m_sde",
+ };
+ 
+ static_assert(SAMPLE_METHOD_COUNT == sizeof(sample_method_to_str) / sizeof(sample_method_to_str[0]),
+diff --git a/src/core/option_types.h b/src/core/option_types.h
+index 280cde2..82a5c96 100644
+--- a/src/core/option_types.h
++++ b/src/core/option_types.h
+@@ -32,6 +32,7 @@ enum sample_method_t {
+     DPMPP2M_SDE_SAMPLE_METHOD,
+     DPMPP2M_SDE_BT_SAMPLE_METHOD,
+     LMS_SAMPLE_METHOD,
++    DPMPP3M_SDE_SAMPLE_METHOD,
+     SAMPLE_METHOD_COUNT
+ };
+ 
+diff --git a/src/runtime/denoiser.hpp b/src/runtime/denoiser.hpp
+index 2429744..e307363 100644
+--- a/src/runtime/denoiser.hpp
++++ b/src/runtime/denoiser.hpp
+@@ -2202,6 +2202,66 @@ static sd::Tensor<float> sample_dpmpp_2m_sde(denoise_cb_t model,
+     return x;
+ }
+ 
++// DPM-Solver++(3M) SDE.
++// Ref: Lu et al. arXiv:2211.01095; k-diffusion sample_dpmpp_3m_sde
++static sd::Tensor<float> sample_dpmpp_3m_sde(denoise_cb_t model,
++                                             sd::Tensor<float> x,
++                                             const std::vector<float>& sigmas,
++                                             NoiseSampler& noise_sampler,
++                                             float eta) {
++    sd::Tensor<float> denoised_1;
++    sd::Tensor<float> denoised_2;
++    float h_1   = 0.f;
++    float h_2   = 0.f;
++    int history = 0;
++
++    int steps = static_cast<int>(sigmas.size()) - 1;
++    for (int i = 0; i < steps; i++) {
++        auto denoised_opt = model(x, sigmas[i], i + 1);
++        if (denoised_opt.pred.empty()) {
++            return {};
++        }
++        sd::Tensor<float> denoised = std::move(denoised_opt.pred);
++
++        if (sigmas[i + 1] == 0.f) {
++            x = denoised;
++            break;
++        }
++
++        float h     = std::log(sigmas[i]) - std::log(sigmas[i + 1]);
++        float h_eta = h * (eta + 1.f);
++
++        x = std::exp(-h_eta) * x + (-std::expm1(-h_eta)) * denoised;
++
++        if (history > 0) {
++            float phi_2 = std::expm1(-h_eta) / h_eta + 1.f;
++            float r0    = h_1 / h;
++            sd::Tensor<float> d1_0 = (denoised - denoised_1) * (1.f / r0);
++            if (history > 1) {
++                float r1               = h_2 / h;
++                float phi_3            = phi_2 / h_eta - 0.5f;
++                sd::Tensor<float> d1_1 = (denoised_1 - denoised_2) * (1.f / r1);
++                sd::Tensor<float> d1   = d1_0 + (d1_0 - d1_1) * (r0 / (r0 + r1));
++                sd::Tensor<float> d2   = (d1_0 - d1_1) * (1.f / (r0 + r1));
++                x += d1 * phi_2 - d2 * phi_3;
++            } else {
++                x += d1_0 * phi_2;
++            }
++        }
++
++        if (eta > 0.f) {
++            x += noise_sampler(sigmas[i], sigmas[i + 1]) * (sigmas[i + 1] * std::sqrt(-std::expm1(-2.f * h * eta)));
++        }
++
++        denoised_2 = std::move(denoised_1);
++        denoised_1 = std::move(denoised);
++        h_2        = h_1;
++        h_1        = h;
++        history++;
++    }
++    return x;
++}
++
+ using SamplerExtraArgs = KeyValueArgs;
+ 
+ static sd::Tensor<float> sample_lcm(denoise_cb_t model,
+@@ -3049,7 +3109,7 @@ private:
+ };
+ 
+ static std::unique_ptr<NoiseSampler> make_noise_sampler(const sd::Tensor<float>& x, std::shared_ptr<RNG> rng, sample_method_t method, const std::vector<float>& sigmas, const SamplerExtraArgs& extra_args) {
+-    bool brownian_tree            = (method == DPMPP2M_SDE_BT_SAMPLE_METHOD);
++    bool brownian_tree            = (method == DPMPP2M_SDE_BT_SAMPLE_METHOD || method == DPMPP3M_SDE_SAMPLE_METHOD);
+     bool def_brownian_tree        = brownian_tree;
+     std::string brownian_tree_rng = "cpu";
+ 
+@@ -3157,6 +3217,8 @@ static sd::Tensor<float> sample_k_diffusion(sample_method_t method,
+         case DPMPP2M_SDE_SAMPLE_METHOD:
+         case DPMPP2M_SDE_BT_SAMPLE_METHOD:
+             return sample_dpmpp_2m_sde(model, std::move(x), sigmas, *noise_sampler, eta);
++        case DPMPP3M_SDE_SAMPLE_METHOD:
++            return sample_dpmpp_3m_sde(model, std::move(x), sigmas, *noise_sampler, eta);
+         case DDIM_TRAILING_SAMPLE_METHOD:
+             // DDIM is equivalent to Euler Ancestral with the Simple scheduler
+             return sample_euler_ancestral(model, std::move(x), sigmas, *noise_sampler, is_flow_denoiser, eta);

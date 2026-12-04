@@ -1,2 +1,4 @@
 # UPSTREAM is read by PowerShell and Git on Windows (core.autocrlf): keep LF, no CRLF warnings
 */UPSTREAM text eol=lf
+# Patches are applied by git as they are: the form they were written and tested in
+*.patch text eol=lf

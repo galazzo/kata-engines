@@ -1,5 +1,8 @@
 {
   "schema": 1,
   "engine": "sd.cpp",
-  "capabilities": {}
+  "capabilities": {
+    "dpmpp_3m_sde": true,
+    "dgl_preview": true
+  }
 }
