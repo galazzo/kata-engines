@@ -1,0 +1,9 @@
+{
+  "name": "image",
+  "model": "sdxl",
+  "request": {
+    "path": "/v1/images/generations",
+    "body": { "prompt": "a red apple on a wooden table, photo", "size": "1024x1024", "n": 1 }
+  },
+  "expect": { "field": "data.0.b64_json", "minLength": 100000, "maxSeconds": 300 }
+}

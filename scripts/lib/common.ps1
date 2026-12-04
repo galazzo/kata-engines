@@ -61,18 +61,26 @@ function Get-OriginTag([string]$Engine) {
     if ($m.Success) { $m.Groups[1].Value } else { $null }
 }
 
-# Build and publish only the tag origin has, so that no machine drifts. Returns $false (and says what to do) otherwise.
-function Test-TagAligned([string]$Engine) {
+# How this machine's UPSTREAM relates to origin's (the adopted tag): same | candidate (newer, tried here before pin
+# adopts it for every machine) | behind (older: this machine is stale).
+function Get-TagRelation([string]$Engine) {
     $local = (Get-UpstreamInfo $Engine).tag
     $origin = Get-OriginTag $Engine
-    if ($local -eq $origin) { return $true }
-    Write-Host "out of sync: $Engine/UPSTREAM here is $local, origin has $(if ($origin) { $origin } else { 'nothing' })."
-    Write-Host "  to take origin's tag:           git pull   (drop a local change first: git checkout -- $Engine/UPSTREAM)"
-    # offered only for a local tag that is newer: adopting an older one would move every machine back
     $here = Get-TagVersion $Engine $local
-    if ($here -and (-not $origin -or $here -gt (Get-TagVersion $Engine $origin))) {
-        Write-Host "  to adopt $local for every machine: ./scripts/update.ps1 -Engine $Engine -Tag $local -Decide -Yes"
+    $relation = if ($local -eq $origin) { 'same' } elseif ($here -and (-not $origin -or $here -gt (Get-TagVersion $Engine $origin))) { 'candidate' } else { 'behind' }
+    [pscustomobject]@{ Relation = $relation; Here = $local; Origin = $origin }
+}
+
+# Build and publish the adopted tag or a newer candidate, never an older one. Returns $false (and says what to do) then.
+function Test-TagAligned([string]$Engine) {
+    $t = Get-TagRelation $Engine
+    if ($t.Relation -eq 'same') { return $true }
+    if ($t.Relation -eq 'candidate') {
+        Write-Host "candidate: $($t.Here) is tried on this machine only (adopted: $($t.Origin)); pin adopts it for every machine."
+        return $true
     }
+    Write-Host "out of sync: $Engine/UPSTREAM here is $($t.Here), older than the adopted $($t.Origin)."
+    Write-Host "  to take it:  git pull   (drop a local change first: git checkout -- $Engine/UPSTREAM)"
     return $false
 }
 

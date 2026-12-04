@@ -20,6 +20,8 @@ param(
     [int]$Revision = 0,
     [string]$CudaArchitectures,
     [switch]$SkipSmokeTest,
+    # Compile even what the release of this tag and patch set already carries.
+    [switch]$Rebuild,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -44,8 +46,24 @@ $toBuild = @($targets | Where-Object Build)
 $hash = Get-PatchSetHash $Engine
 $rev = if ($toBuild) { Get-ReleaseRevision $Engine $tag $hash $Revision } else { 0 }
 
+# What is already published for this tag and patch set is not compiled again (nor replaced on the public release).
+$reuse = @{}
+$release = "$tag-kata$rev"
+$repo = Get-ReleaseRepo
+if ($toBuild -and -not $Rebuild -and -not $Revision -and -not $CudaArchitectures -and (Test-GhRelease $repo $release)) {
+    $onRelease = @((gh release view $release -R $repo --json assets | ConvertFrom-Json).assets)
+    foreach ($t in $toBuild) {
+        $main = @($onRelease | Where-Object { $_.name -match "-$([regex]::Escape($t.Variant))" -and $_.name -notmatch 'cudart' })
+        $runtime = @(if ($t.Variant -eq 'cuda12') { $onRelease | Where-Object { $_.name -match 'cudart' } })
+        if ($main -and ($t.Variant -ne 'cuda12' -or $runtime)) { $reuse[$t.Variant] = @($main) + $runtime }
+    }
+}
+
 Write-Host "$Engine $tag on $(Get-HostPlatformKey)"
-foreach ($t in $targets) { Write-Host ("  {0,-14} {1}" -f $t.Variant, $(if ($t.Build) { "build -> $tag-kata$rev" } else { 'no Kata build (upstream is installed)' })) }
+foreach ($t in $targets) {
+    $what = if (-not $t.Build) { 'no Kata build (upstream is installed)' } elseif ($reuse[$t.Variant]) { "already published in $release, not compiled (-Rebuild to force)" } else { "build -> $release" }
+    Write-Host ("  {0,-14} {1}" -f $t.Variant, $what)
+}
 if ($DryRun) { Write-Host 'dry run: nothing built'; return }
 if (-not $toBuild) { Write-Host 'nothing to build on this machine' }
 
@@ -65,10 +83,23 @@ function Test-Smoke($Engine, $Zips) {
 }
 
 $results = @()
-if ($toBuild) { Import-VsDevShell }
+if ($toBuild | Where-Object { -not $reuse[$_.Variant] }) { Import-VsDevShell }
 foreach ($t in $targets) {
     $assets = @()
-    if ($t.Build) {
+    if ($t.Build -and $reuse[$t.Variant]) {
+        # the published files, downloaded once: what the test step runs is what users get
+        $dir = Join-Path $script:WorkDir "release\$release"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $assets = @(foreach ($a in $reuse[$t.Variant]) {
+            $file = Join-Path $dir $a.name
+            if (-not (Test-Path $file) -or (Get-Item $file).Length -ne $a.size) {
+                Write-Host "  downloading $($a.name)"
+                gh release download $release -R $repo -p $a.name -D $dir --clobber
+                if ($LASTEXITCODE) { throw "download of $($a.name) failed" }
+            }
+            Get-Item $file
+        })
+    } elseif ($t.Build) {
         $start = (Get-Date).AddSeconds(-2)
         $buildArgs = @{ Revision = $rev }
         if ($t.Script -eq 'build.ps1') {
@@ -95,7 +126,7 @@ foreach ($t in $targets) {
         if (-not $SkipSmokeTest -and $script:Engines[$Engine].Binary) { Test-Smoke $Engine $assets }
     }
     $results += @{
-        variant = $t.Variant; dojo = $t.Dojo; platform = $t.Platform; built = [bool]$t.Build
+        variant = $t.Variant; dojo = $t.Dojo; platform = $t.Platform; built = [bool]$t.Build; reused = [bool]$reuse[$t.Variant]
         assets = @($assets | ForEach-Object { @{ name = $_.Name; path = $_.FullName; bytes = $_.Length
             sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
     }
@@ -104,5 +135,9 @@ foreach ($t in $targets) {
 $state.build = @{ tag = $tag; revision = $rev; patchHash = $hash; platform = (Get-HostPlatformKey); cudaArchitectures = $CudaArchitectures
     targets = $results; at = (Get-Date).ToString('o') }
 $state.Remove('published')
+$kata = @($results | Where-Object { $_.built })
+if ($kata -and -not ($kata | Where-Object { -not $_.reused })) {
+    $state.published = @{ release = $release; tag = $tag; revision = $rev; platform = (Get-HostPlatformKey); variants = @($kata | ForEach-Object { $_.dojo }); at = (Get-Date).ToString('o') }
+}
 Save-State $Engine $state
-Write-Host "built: $(@($results | Where-Object built).Count) variant(s) for $tag-kata$rev"
+Write-Host "built: $(@($kata | Where-Object { -not $_.reused }).Count) variant(s), already published: $(@($kata | Where-Object { $_.reused }).Count)"

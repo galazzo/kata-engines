@@ -29,11 +29,20 @@ if (-not $state.build) { throw "nothing built for ${Engine}: run build-host.ps1 
 if ($state.build.tag -ne $tag) { throw "the build is of $($state.build.tag) but UPSTREAM says ${tag}: build again" }
 if ($state.build.patchHash -ne (Get-PatchSetHash $Engine)) { throw 'patches or capabilities changed after the build: build again' }
 
-$built = @($state.build.targets | Where-Object { $_.built })
+$kata = @($state.build.targets | Where-Object { $_.built })
+$built = @($kata | Where-Object { -not $_.reused })
 foreach ($t in $built) { foreach ($a in $t.assets) { if (-not (Test-Path $a.path)) { throw "$($a.path) is gone: build again" } } }
 
 if ($state.build.cudaArchitectures -and @($built | Where-Object { $_.variant -eq 'cuda12' })) {
     throw "the CUDA build is for architecture(s) $($state.build.cudaArchitectures) only (a local test build): build again without -CudaArchitectures to publish"
+}
+
+# UPSTREAM is never committed here: the pin step adopts the tag. Exit 10: there is nothing to publish.
+$own = @($Engine, ":(exclude)$Engine/UPSTREAM")
+$pending = git -C $script:Root status --porcelain -- @own
+if (-not $built -and -not $pending -and (git -C $script:Root rev-list --count '@{u}..HEAD') -eq '0') {
+    Write-Host "$Engine $tag`: nothing to publish$(if ($kata) { ' (already on the release)' })"
+    exit 10
 }
 
 $repo = Get-ReleaseRepo
@@ -47,14 +56,16 @@ if (-not $Yes) { throw 'publishing is public and cannot be undone: pass -Yes' }
 
 git -C $script:Root fetch --quiet
 if ((git -C $script:Root rev-list --count 'HEAD..@{u}') -ne '0') { throw 'the branch is behind origin: git pull first' }
-git -C $script:Root add -- $Engine
-git -C $script:Root diff --cached --quiet -- $Engine
-if ($LASTEXITCODE -ne 0) { git -C $script:Root commit -q -m "${Engine}: upstream $tag" -- $Engine; if ($LASTEXITCODE) { throw 'commit failed' } }
+if ($pending) {
+    git -C $script:Root add -- @own
+    git -C $script:Root commit -q -m "${Engine}: patches for $tag" -- @own
+    if ($LASTEXITCODE) { throw 'commit failed' }
+}
 git -C $script:Root push --quiet
 if ($LASTEXITCODE) { throw 'git push failed' }
 
 if (-not $built) {
-    $state.published = @{ release = $null; tag = $tag; platform = $state.build.platform; variants = @(); at = (Get-Date).ToString('o') }
+    $state.published = @{ release = $(if ($kata) { $release }); tag = $tag; platform = $state.build.platform; variants = @($kata | ForEach-Object { $_.dojo }); at = (Get-Date).ToString('o') }
     Save-State $Engine $state
     Write-Host 'pushed'
     return
@@ -76,6 +87,6 @@ foreach ($t in $built) {
     }
 }
 $state.published = @{ release = $release; tag = $tag; revision = $state.build.revision; platform = $state.build.platform
-    variants = @($built | ForEach-Object { $_.dojo }); at = (Get-Date).ToString('o') }
+    variants = @($kata | ForEach-Object { $_.dojo }); at = (Get-Date).ToString('o') }
 Save-State $Engine $state
 Write-Host "published $release ($(@($built).Count) variant(s)), verified"

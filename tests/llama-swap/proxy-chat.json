@@ -1,0 +1,15 @@
+{
+  "name": "chat through the proxy",
+  "model": "qwen3.8-27b",
+  "request": {
+    "path": "/v1/chat/completions",
+    "body": {
+      "model": "qwen3.8-27b",
+      "messages": [{ "role": "user", "content": "How much is 17 + 25? Answer with the number only." }],
+      "max_tokens": 64,
+      "temperature": 0,
+      "chat_template_kwargs": { "enable_thinking": false }
+    }
+  },
+  "expect": { "field": "choices.0.message.content", "contains": "42", "maxSeconds": 400 }
+}

@@ -1,22 +1,20 @@
 <#
 .SYNOPSIS
-  Shows whether this machine is on the tag every machine builds, and whether upstream has a newer one. With -Decide,
-  adopts a new tag for every machine.
+  Shows the adopted tag, the one this machine is on and the newest upstream release. -Force moves this machine only to
+  a newer tag (a candidate to build and test); -Decide adopts a tag for every machine.
 
 .DESCRIPTION
-  The tag in <engine>/UPSTREAM on origin/main is the one every machine builds. Without -Decide the script only reads:
-  it never writes UPSTREAM, so running it on any machine is harmless. -Decide moves the tag (newest published release,
-  or -Tag), checks every patch on it, then commits <engine>/ and pushes: public, so it needs -Yes (or -DryRun).
-  Records the result in _work/state/<engine>.json.
+  The tag in <engine>/UPSTREAM on origin/main is the adopted one. Without -Decide nothing is published. A candidate is
+  an uncommitted newer tag in UPSTREAM here: build, test and push accept it, and the pin step adopts it (-Decide:
+  commit <engine>/ and push, public, needs -Yes or -DryRun). Records the result in _work/state/<engine>.json.
 
-  Exit codes: 0 done. 2: -Decide refused, a patch is already in upstream (delete it) or no longer applies (rebase it);
-  -Force (without -Decide) moves the local tag to rebase it by hand. 4: this machine's UPSTREAM differs from origin.
-  10: -Plan found nothing to adopt. 11: -Offer found a newer release that can be adopted (its tag is in the state
-  file, check.newest).
+  Exit codes: 0 done. 2: -Decide refused, a patch is already in upstream (delete it) or no longer applies (rebase it).
+  4: this machine's UPSTREAM is older than the adopted tag. 10: -Plan found nothing to adopt. 11: -Offer found a newer
+  release that can be tried (its tag is in the state file, check.newest).
 
 .EXAMPLE
   ./scripts/update.ps1 -Engine sd.cpp
-  ./scripts/update.ps1 -Engine llama.cpp -Decide -Yes
+  ./scripts/update.ps1 -Engine llama.cpp -Tag b12977 -Force
 #>
 param(
     [Parameter(Mandatory)][string]$Engine,
@@ -36,7 +34,8 @@ $Engine = Resolve-EngineName $Engine
 if ($Plan) { $DryRun = $true }
 
 $current = (Get-UpstreamInfo $Engine).tag
-$origin = Get-OriginTag $Engine
+$relation = Get-TagRelation $Engine
+$origin = $relation.Origin
 $aligned = $current -eq $origin
 $found = if ($Tag) { [pscustomobject]@{ Tag = $Tag; Skipped = @() } } else { Get-LatestUpstream $Engine }
 $latest = $found.Tag
@@ -47,9 +46,9 @@ function New-Row($Role, $Name, $Status) {
     $info = Get-TagInfo $Engine $Name
     [pscustomobject]@{ role = $Role; tag = $Name; commit = $info.Commit; date = $info.Date; status = $Status }
 }
-if ($origin) { $rows += New-Row 'origin' $origin 'every machine builds this' }
-if (-not $aligned) { $rows += New-Row 'here' $current 'differs from origin' }
-$rows += New-Row $(if ($Tag) { 'asked' } else { 'newest' }) $latest $(if ($latest -eq $origin) { 'same as origin' } else { 'not adopted' })
+if ($origin) { $rows += New-Row 'adopted' $origin 'for every machine' }
+if (-not $aligned) { $rows += New-Row 'here' $current $(if ($relation.Relation -eq 'candidate') { 'candidate, on this machine only' } else { 'older than adopted' }) }
+$rows += New-Row $(if ($Tag) { 'asked' } else { 'newest' }) $latest $(if ($latest -eq $origin) { 'adopted' } elseif ($latest -eq $current) { 'on this machine' } else { 'not tried' })
 foreach ($t in $found.Skipped) { $rows += New-Row 'skipped' $t 'no release yet' }
 if (-not $Quiet) {
     Write-Host "`n$Engine upstream (commit and date as GitHub shows them for the tag)"
@@ -97,19 +96,20 @@ function Save-Check {
 if (-not $Decide) {
     if ($Force -and -not $DryRun -and $latest -ne $current) {
         Set-UpstreamTag $Engine $latest
-        Write-Host "result: UPSTREAM here moved $current -> $latest to rebase patches by hand. Not adopted: build and push refuse it until -Decide."
+        Write-Host "result: this machine is now on the candidate $latest (nothing published). Next: build, test, push, pin."
         return
     }
     if (-not $DryRun) { Save-Check }
-    if (-not $aligned) {
+    if ($relation.Relation -eq 'behind') {
         $null = Test-TagAligned $Engine
-        Write-Host 'result: out of sync with origin'
+        Write-Host 'result: out of sync with the adopted tag'
         exit 4
     }
-    if ($latest -eq $origin) { Write-Host "result: aligned with origin ($origin), nothing newer. Nothing written to UPSTREAM." }
-    elseif ($attention.Count -gt 0) { Write-Host "result: aligned with origin ($origin). $latest is newer but its patches need work before it can be adopted." }
-    elseif ($Offer -and -not $DryRun) { Write-Host "result: aligned with origin ($origin). $latest is newer and can be adopted."; exit 11 }
-    else { Write-Host "result: aligned with origin ($origin). To move every machine to ${latest}: update with -Decide. Nothing written to UPSTREAM." }
+    $on = if ($aligned) { "on the adopted $current" } else { "on the candidate $current (adopted: $origin)" }
+    if ($latest -eq $current) { Write-Host "result: $on, nothing newer." }
+    elseif ($attention.Count -gt 0) { Write-Host "result: $on. $latest is newer but its patches need work first." }
+    elseif ($Offer -and -not $DryRun) { Write-Host "result: $on. $latest is newer and can be tried."; exit 11 }
+    else { Write-Host "result: $on. $latest is newer (try it here with -Tag $latest -Force)." }
     return
 }
 

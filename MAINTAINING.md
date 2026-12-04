@@ -10,12 +10,12 @@ never an error, but it silently drops the patches.
 From the kata repo, `kata engines [engine] update build push pin` (or `/engines ...` in the console) runs the
 procedure below end to end for the engines you name, or all of them, on the machine you are on: it builds the
 variants of that machine (NVIDIA: cuda12, AMD or Intel: vulkan, Strix Halo: llama.cpp ROCm), adds them to the release
-`<tag>-kataN` and pins them in Dojo for that platform. On the other machines `git pull`, then `build push pin`
+`<tag>-kataN` and pins them in Dojo for that platform. On the other machines `git pull`, then `build test push pin`
 (without `update`) to add their variants.
 
-One tag for every machine: `<engine>/UPSTREAM` on origin/main. `update` changes it (and pushes it) only after you
-answer yes to adopting a newer release, or with `--decide`; `build` and `push` refuse a machine that differs from
-origin.
+One adopted tag for every machine: `<engine>/UPSTREAM` on origin/main. `update` only offers to try a newer release
+on this machine (a candidate); `pin` adopts it (commit and push) after build and test. `build` and `push` refuse a
+machine older than the adopted tag.
 It is documented in `documentation/kata-cli-extension.md` of the kata repo; the scripts are `scripts/update.ps1`,
 `scripts/build-host.ps1` and `scripts/push.ps1`, and `scripts/lib/common.ps1` holds what they share. The manual steps
 below remain valid for a case the scripts do not cover (a patch to rebase, a build fix).
@@ -25,6 +25,8 @@ upstream release, so `build` only records what the machine pins. And a build mad
 local test) is recorded as such and `push.ps1` refuses it: publish a build made without that parameter, which covers
 every architecture the installed nvcc knows. `update.ps1` only checks the patches against the clean tag (the git
 index of `_work/<engine>-<tag>`), so it can run while a build is compiling that folder.
+
+Test cases live in `tests/<engine>/` and run with `kata engines [engine] test`: see [tests/README.md](tests/README.md).
 
 ## Publish a release
 
