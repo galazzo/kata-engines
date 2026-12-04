@@ -91,7 +91,8 @@ foreach ($name in $wrappers.Keys) {
 }
 
 $engineDefines = if ($sd) {
-    '-DSD_HIPBLAS=ON', '-DSD_BUILD_SHARED_LIBS=ON', '-DSD_BUILD_SHARED_GGML_LIB=ON'
+    '-DSD_HIPBLAS=ON', '-DSD_BUILD_SHARED_LIBS=ON', '-DSD_BUILD_SHARED_GGML_LIB=ON',
+    "-DCMAKE_PROJECT_LIBWEBM_INCLUDE=$((Join-Path $PSScriptRoot 'lib\libwebm-static.cmake').Replace('\', '/'))"
 } else {
     '-DBUILD_SHARED_LIBS=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DGGML_HIP=ON', '-DGGML_RPC=ON'
 }
