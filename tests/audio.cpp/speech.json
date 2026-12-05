@@ -1,9 +1,11 @@
 {
   "name": "speech",
   "model": "voxcpm2-audiocpp",
+  "needs": "a text-to-speech model served by audio.cpp (such as VoxCPM2)",
+  "select": { "out": "audio", "match": "\"task\": *\"tts\"" },
   "request": {
     "path": "/v1/audio/speech",
-    "body": { "model": "voxcpm2-audiocpp", "input": "Questa è una breve prova di sintesi vocale." }
+    "body": { "model": "{model}", "input": "Questa è una breve prova di sintesi vocale." }
   },
   "expect": { "minBytes": 50000, "maxSeconds": 300 }
 }

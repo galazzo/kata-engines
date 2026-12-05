@@ -1,0 +1,21 @@
+{
+  "name": "music",
+  "model": "minimax-music3",
+  "needs": "a music generation model served by audio.cpp (such as MiniMax Music 3)",
+  "select": { "out": "audio", "match": "\"task\": *\"gen\"" },
+  "request": {
+    "path": "/v1/tasks/run",
+    "body": {
+      "model": "{model}",
+      "request": {
+        "text": "upbeat acoustic pop, female vocal, guitar",
+        "options": {
+          "lyrics": "[verse]\nSun on the window, coffee on the stove\n[chorus]\nLa la la, here we go",
+          "seed": 42, "duration_sec": 12, "num_inference_steps": 16,
+          "flow_uncond_interval": 3, "flow_chunk_hop_frames": 150
+        }
+      }
+    }
+  },
+  "expect": { "field": "audio", "minLength": 100000, "maxSeconds": 600 }
+}

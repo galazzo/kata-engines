@@ -1,6 +1,8 @@
 {
   "name": "image",
   "model": "sdxl",
+  "needs": "an image generation model (text to image) served by sd.cpp",
+  "select": { "in": "text", "out": "image" },
   "request": {
     "path": "/v1/images/generations",
     "body": { "prompt": "a red apple on a wooden table, photo", "size": "1024x1024", "n": 1 }

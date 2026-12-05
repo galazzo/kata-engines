@@ -1,10 +1,12 @@
 {
   "name": "chat through the proxy",
   "model": "qwen3.8-27b",
+  "needs": "a chat model (LLM, GGUF) served by llama.cpp",
+  "select": { "runs": "llama-server.exe", "out": "text", "exclude": "--embedding|--reranking" },
   "request": {
     "path": "/v1/chat/completions",
     "body": {
-      "model": "qwen3.8-27b",
+      "model": "{model}",
       "messages": [{ "role": "user", "content": "How much is 17 + 25? Answer with the number only." }],
       "max_tokens": 64,
       "temperature": 0,

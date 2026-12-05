@@ -9,7 +9,11 @@
   of that tag in Dojo; else, for an engine without patches, the upstream release downloaded to _work (Dojo is not
   touched). Results go to _work/state/<engine>.json, next to those of the previously tested tag (not with -BinaryDir).
 
-  Exit codes: 0 every case passed (or there is none). 5: a model is loaded in Dojo, nothing was run. 6: a case failed.
+  A case runs on an installed Dojo model chosen by its `select` (its preferred `model` first); a case no installed
+  model fits is skipped, which is not a failure.
+
+  Exit codes: 0 every case that ran passed (or there is none). 5: a model is loaded in Dojo, nothing was run.
+  6: a case failed. 7: nothing was tested, this machine's Dojo has no model any case can run on.
 
 .EXAMPLE
   ./scripts/test.ps1 -Engine audio.cpp
@@ -94,20 +98,51 @@ function Find-Binary {
     throw "no $binaryName of $tag on this machine: build it, install that version from Dojo, or pass -BinaryDir"
 }
 
-# The yaml block of one model in the llama-swap config Dojo generated, and the command in it as one line.
-function Get-ModelEntry([string]$Model) {
+# Every model of the llama-swap config Dojo generated: its yaml block, the command as one line, the capabilities and,
+# for a server started with --config (audio.cpp), that config too, so a case can select on its task or family.
+function Get-DojoModels {
     if (-not (Test-Path $swapConfig)) { throw "$swapConfig is missing: start Dojo once" }
     $text = (Get-Content $swapConfig -Raw) -replace "`r", ''
-    $block = [regex]::Match($text, "(?ms)^  $([regex]::Escape($Model)):\n(.*?)(?=^  \S|^\S|\z)")
-    if (-not $block.Success) { throw "the model '$Model' of the test is not configured in this machine's Dojo" }
-    $cmd = [regex]::Match($block.Value, "(?s)\n    cmd: '((?:[^']|'')*)'")
-    if (-not $cmd.Success) { throw "cannot read the command of '$Model' in $swapConfig" }
-    $health = [regex]::Match($block.Value, '(?m)^    checkEndpoint: (\S+)')
-    [pscustomobject]@{
-        Block = $block.Value
-        Command = (($cmd.Groups[1].Value -replace "''", "'") -split "`n" | ForEach-Object Trim | Where-Object { $_ }) -join ' '
-        Health = if ($health.Success) { $health.Groups[1].Value } else { '/health' }
+    foreach ($block in [regex]::Matches($text, "(?ms)^  (\S+):\n(.*?)(?=^  \S|^\S|\z)")) {
+        $cmd = [regex]::Match($block.Value, "(?s)\n    cmd: '((?:[^']|'')*)'")
+        if (-not $cmd.Success) { continue }
+        $command = (($cmd.Groups[1].Value -replace "''", "'") -split "`n" | ForEach-Object Trim | Where-Object { $_ }) -join ' '
+        $health = [regex]::Match($block.Value, '(?m)^    checkEndpoint: (\S+)')
+        $caps = @{}
+        foreach ($side in 'in', 'out') {
+            $list = [regex]::Match($block.Value, "(?ms)^      ${side}:\n((?:      - \S+\n?)+)")
+            $caps[$side] = @(if ($list.Success) { [regex]::Matches($list.Groups[1].Value, '- (\S+)') | ForEach-Object { $_.Groups[1].Value } })
+        }
+        $config = [regex]::Match($command, '--config (\S+\.json)')
+        $extra = if ($config.Success -and (Test-Path $config.Groups[1].Value)) { Get-Content $config.Groups[1].Value -Raw } else { '' }
+        [pscustomobject]@{
+            Id = $block.Groups[1].Value
+            Block = $block.Value
+            Command = $command
+            Health = if ($health.Success) { $health.Groups[1].Value } else { '/health' }
+            In = $caps['in']; Out = $caps['out']
+            Text = "$command`n$extra"
+        }
     }
+}
+
+# The Dojo model a case runs on: its preferred `model` when installed and suitable, else the first installed model
+# that fits `select` (see tests/README.md). $null when this machine has none.
+function Select-Model($Test, $Models) {
+    $s = $Test.select
+    $runs = if ($s -and $s.runs) { $s.runs } elseif ($Engine -eq 'llama-swap') { $null } else { $binaryName }
+    $fits = @(foreach ($m in $Models) {
+        if ($runs -and $m.Command -notmatch "\\$([regex]::Escape($runs))(\s|$)") { continue }
+        if ($s) {
+            if (@(@($s.in) | Where-Object { $_ -and $_ -notin $m.In }).Count) { continue }
+            if (@(@($s.out) | Where-Object { $_ -and $_ -notin $m.Out }).Count) { continue }
+            if ($s.match -and $m.Text -notmatch $s.match) { continue }
+            if ($s.exclude -and $m.Text -match $s.exclude) { continue }
+        }
+        $m
+    })
+    $preferred = $fits | Where-Object { $_.Id -eq $Test.model } | Select-Object -First 1
+    if ($preferred) { $preferred } else { $fits | Select-Object -First 1 }
 }
 
 function Get-FreePort {
@@ -123,8 +158,8 @@ function Get-Field($Object, [string]$Path) {
     $Object
 }
 
-function Invoke-Case($Test, [string]$Exe, [string]$LogDir) {
-    $entry = Get-ModelEntry $Test.model
+function Invoke-Case($Test, $Entry, [string]$Exe, [string]$LogDir) {
+    $entry = $Entry
     $port = Get-FreePort
     if ($Engine -eq 'llama-swap') {
         $config = Join-Path $LogDir 'llama-swap.yaml'
@@ -133,7 +168,7 @@ function Invoke-Case($Test, [string]$Exe, [string]$LogDir) {
         $health = '/v1/models'
     } else {
         $m = [regex]::Match($entry.Command, "^(.*?$([regex]::Escape($binaryName)))\s+(.*)$")
-        if (-not $m.Success) { throw "'$($Test.model)' does not run $binaryName" }
+        if (-not $m.Success) { throw "'$($entry.Id)' does not run $binaryName" }
         $arguments = $m.Groups[2].Value.Replace('${PORT}', "$port")
         $health = $entry.Health
     }
@@ -155,7 +190,8 @@ function Invoke-Case($Test, [string]$Exe, [string]$LogDir) {
         $out = Join-Path $LogDir "$slug.response"
         $clock.Restart()
         $request = @{ Uri = "$base$($Test.request.path)"; Method = 'Post'; TimeoutSec = $max; SkipHttpErrorCheck = $true; OutFile = $out; PassThru = $true
-            ContentType = 'application/json; charset=utf-8'; Body = [Text.Encoding]::UTF8.GetBytes(($Test.request.body | ConvertTo-Json -Depth 20)) }
+            ContentType = 'application/json; charset=utf-8'
+            Body = [Text.Encoding]::UTF8.GetBytes(($Test.request.body | ConvertTo-Json -Depth 20).Replace('{model}', $entry.Id)) }
         try { $response = Invoke-WebRequest @request }
         catch { throw "no answer within $max s: $($_.Exception.Message)" }
         $seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1)
@@ -177,7 +213,17 @@ function Invoke-Case($Test, [string]$Exe, [string]$LogDir) {
 try { $exe = Find-Binary }
 catch { Write-Host "not run: $($_.Exception.Message)"; exit 1 }
 Write-Host "$Engine $(if ($BinaryDir) { '(binary given by hand)' } else { $tag }), binary: $exe"
-if ($DryRun) { foreach ($c in $cases) { Write-Host "  would run: $($c.name) ($($c.model))" }; return }
+try { $models = @(Get-DojoModels) }
+catch { Write-Host "not run: $($_.Exception.Message)"; exit 7 }
+# What a case needs, in words, for the message shown when no installed model fits it.
+function Get-Need($Test) { if ($Test.needs) { $Test.needs } else { "a model like '$($Test.model)'" } }
+if ($DryRun) {
+    foreach ($c in $cases) {
+        $pick = Select-Model $c $models
+        Write-Host "  would run: $($c.name) $(if ($pick) { "($($pick.Id))" } else { "- skipped: no model installed in Dojo for it, needs $(Get-Need $c)" })"
+    }
+    return
+}
 
 if (-not $Force) {
     $running = @()
@@ -194,16 +240,25 @@ $state = Read-State $Engine
 $before = if ($state.test -and $state.test.tag -ne $tag) { $state.test } else { $state.testBefore }
 $results = @()
 foreach ($c in $cases) {
-    Write-Host "  running: $($c.name) ($($c.model))"
-    $r = @{ name = $c.name; model = $c.model; passed = $true; load = $null; seconds = $null; error = $null }
-    try { $timing = Invoke-Case $c $exe $logDir; $r.load = $timing.load; $r.seconds = $timing.seconds }
-    catch { $r.passed = $false; $r.error = $_.Exception.Message }
+    $pick = Select-Model $c $models
+    $r = @{ name = $c.name; model = $pick.Id; passed = $true; skipped = $false; load = $null; seconds = $null; error = $null }
+    if (-not $pick) {
+        # Not an engine failure: this machine's Dojo has no model the case can run on.
+        $r.passed = $false; $r.skipped = $true
+        $r.error = "skipped: no model installed in Dojo can run it; install $(Get-Need $c) in Dojo (Models page) and run the test again"
+        Write-Host "  skipped: $($c.name) (no suitable model installed in Dojo)"
+    } else {
+        Write-Host "  running: $($c.name) ($($pick.Id))"
+        try { $timing = Invoke-Case $c $pick $exe $logDir; $r.load = $timing.load; $r.seconds = $timing.seconds }
+        catch { $r.passed = $false; $r.error = $_.Exception.Message }
+    }
     $results += $r
 }
 
 $rows = foreach ($r in $results) {
     $old = if ($before) { @($before.results) | Where-Object { $_.name -eq $r.name } | Select-Object -First 1 }
-    [pscustomobject]@{ case = $r.name; result = $(if ($r.passed) { 'passed' } else { 'FAILED' }); load = $r.load; seconds = $r.seconds
+    [pscustomobject]@{ case = $r.name; model = $(if ($r.model) { $r.model } else { '-' })
+        result = $(if ($r.skipped) { 'skipped' } elseif ($r.passed) { 'passed' } else { 'FAILED' }); load = $r.load; seconds = $r.seconds
         before = $(if ($old) { "$($old.seconds) ($($before.tag))" } else { '-' }) }
 }
 Write-Host ($rows | Format-Table -AutoSize | Out-String).TrimEnd()
@@ -216,6 +271,13 @@ if (-not $BinaryDir) {
     $state.test = @{ tag = $tag; binary = $exe; results = $results; at = (Get-Date).ToString('o') }
     Save-State $Engine $state
 }
-$failed = @($results | Where-Object { -not $_.passed }).Count
-Write-Host "result: $($results.Count - $failed) of $($results.Count) passed on $(if ($BinaryDir) { "the binary of $BinaryDir (not recorded)" } else { $tag })"
+$skipped = @($results | Where-Object { $_.skipped }).Count
+$ran = $results.Count - $skipped
+$failed = @($results | Where-Object { -not $_.passed -and -not $_.skipped }).Count
+Write-Host "result: $($ran - $failed) of $ran passed on $(if ($BinaryDir) { "the binary of $BinaryDir (not recorded)" } else { $tag })$(if ($skipped) { ", $skipped skipped (no suitable model installed in Dojo)" })"
 if ($failed) { exit 6 }
+if (-not $ran) {
+    Write-Host "NOTHING WAS TESTED: this machine's Dojo has no model that $Engine's test cases can run on. This is not an engine error."
+    Write-Host "Install one of the models listed above in Dojo (Models page), then run the test again."
+    exit 7
+}

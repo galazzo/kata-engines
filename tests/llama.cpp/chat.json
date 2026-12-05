@@ -1,6 +1,8 @@
 {
   "name": "chat",
   "model": "qwen3.8-27b",
+  "needs": "a chat model (LLM, GGUF) served by llama.cpp",
+  "select": { "out": "text", "exclude": "--embedding|--reranking" },
   "request": {
     "path": "/v1/chat/completions",
     "body": {
