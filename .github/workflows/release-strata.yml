@@ -1,0 +1,48 @@
+name: release-strata
+
+# Mirrors the official Strata Windows archives, byte for byte, into a release tagged `<upstream tag>-kata<N>`.
+# Strata ships a ready-made binary that already holds kernels for every NVIDIA generation Dojo supports, so nothing
+# is compiled here: the mirror exists so Dojo installs from the same place as its other engines, and so a Strata
+# release that is withdrawn or changed upstream cannot break an install. Each file is checked against the
+# SHA256SUMS.txt of the upstream release before it is uploaded.
+# Running it again for the same tag replaces the assets.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: "kata revision number (the N of -kataN)"
+        required: true
+        default: "1"
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Download the upstream archives and verify them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream="Niko1221/Strata"
+          tag="$(grep '^tag=' strata/UPSTREAM | cut -d= -f2)"
+          mkdir dist
+          gh release download "$tag" -R "$upstream" -p SHA256SUMS.txt -D dist
+          grep -v '^#' strata/ASSETS | grep -v '^$' | while read -r name; do
+            gh release download "$tag" -R "$upstream" -p "$name" -D dist
+            line="$(grep -F "  $name" dist/SHA256SUMS.txt)" || { echo "$name is not in SHA256SUMS.txt"; exit 1; }
+            (cd dist && echo "$line" | sha256sum -c -)
+          done
+          rm dist/SHA256SUMS.txt
+          ls -l dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(grep '^tag=' strata/UPSTREAM | cut -d= -f2)-kata${{ inputs.revision }}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Strata $tag: the official Windows archives, unchanged and checked against upstream SHA256SUMS.txt"
+          gh release upload "$tag" dist/* --clobber

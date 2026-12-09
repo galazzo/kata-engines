@@ -63,4 +63,5 @@ jobs:
           check sd.cpp 'bin-win-cuda12-x64\.zip$' 'bin-win-vulkan-x64\.zip$'
           check audio.cpp 'windows-x64-cuda12\.8\.zip$' 'windows-x64-vulkan\.zip$'
           check llama.cpp 'bin-win-rocm-gfx1151-x64\.zip$'
+          check strata 'strata-control-.*-windows-x86_64\.zip$' 'cuda-cuda12\.tar\.gz$' 'cuda-cuda13\.tar\.gz$'
           exit $fail

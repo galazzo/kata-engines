@@ -1,0 +1,17 @@
+{
+  "name": "chat",
+  "model": "qwen4-35b-a3b-strata",
+  "needs": "the Qwen4 35B A3B (Strata) model, installed from Dojo's catalog",
+  "select": { "match": "strata", "out": "text" },
+  "loadTimeoutSeconds": 900,
+  "request": {
+    "path": "/v1/chat/completions",
+    "body": {
+      "model": "{model}",
+      "messages": [{ "role": "user", "content": "How much is 17 + 25? Answer with the number only." }],
+      "max_tokens": 600,
+      "temperature": 0
+    }
+  },
+  "expect": { "field": "choices.0.message.content", "contains": "42", "maxSeconds": 300 }
+}

@@ -1,0 +1,7 @@
+# Upstream release assets mirrored unchanged into the `<tag>-kata<N>` release, one file name per line.
+# They must be the ones the patterns of apps/dojo/src/kata_dojo/data/engines/strata.yaml (in the kata repo) select
+# for the tag in UPSTREAM; move both together. The engine archives carry kernels for sm_75, sm_86, sm_89 and sm_120
+# (RTX 20xx to 50xx) in one binary, so there is nothing to compile per GPU generation.
+strata-control-0.1.78-windows-x86_64.zip
+strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda12.tar.gz
+strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda13.tar.gz
