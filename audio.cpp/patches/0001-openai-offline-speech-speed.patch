@@ -3,10 +3,10 @@ audio.cpp: add OpenAI offline speech speed fallback
 Use the existing Sonic streaming tempo processor after synthesis when the model contract has no native speed option. VoxCPM is detected explicitly because its v0.9.5 contract flags are resolved before GGUF capabilities load.
 
 diff --git a/app/server/parallel_runtime.cpp b/app/server/parallel_runtime.cpp
-index a8446c3..b5a1a5c 100644
+index ec8102f..a88ae36 100644
 --- a/app/server/parallel_runtime.cpp
 +++ b/app/server/parallel_runtime.cpp
-@@ -881,7 +881,8 @@ engine::runtime::TaskRequest ParallelServerState::build_speech_request(const Loa
+@@ -895,7 +895,8 @@ engine::runtime::TaskRequest ParallelServerState::build_speech_request(const Loa
      return minitts::server::build_speech_request(
          body,
          SpeechRequestContext{
@@ -16,7 +16,7 @@ index a8446c3..b5a1a5c 100644
              model.accepts_reference_text, model.accepts_speed,
              model.accepts_speaking_rate,
              model.config.default_request_options});
-@@ -1017,12 +1018,28 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
+@@ -1031,12 +1032,27 @@ HttpResponse ParallelServerState::handle_speech(const std::string & body_text) {
      auto request_lease = bind_request(model, busy_timeout_ms);
      const auto request = build_speech_request(model, body);
      if (body.find("stream_format") != nullptr || bool_field(body, "stream", false)) {
@@ -32,25 +32,24 @@ index a8446c3..b5a1a5c 100644
      const auto timed_result = model_run_mode(model) == engine::runtime::RunMode::Streaming
          ? run_streaming_model(model, request, {}, busy_timeout_ms, request_lease)
          : run_model(model, request, busy_timeout_ms, request_lease);
--    const auto & audio = select_audio_output(timed_result.result);
+-    const auto & original_audio = select_audio_output(timed_result.result);
 +    const auto model_audio = select_audio_output(timed_result.result);
 +    const float speed = speech_speed(body);
-+    const auto processed_audio =
++    const auto original_audio =
 +        speed != 1.0F &&
 +                speech_speed_postprocess(model.config.family,
 +                                         model.accepts_speed,
 +                                         model.accepts_speaking_rate)
 +            ? apply_speech_speed(model_audio, speed)
 +            : model_audio;
-+    const auto & audio = processed_audio;
-     const auto response_format = engine::io::json::optional_string(body, "response_format", "wav");
-     if (response_format == "json" || response_format == "b64_json") {
-         const auto wav = encode_pcm16_wav(audio);
+     engine::audio::AudioOutputOptions output_options;
+     {
+         std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
 diff --git a/app/server/runtime.cpp b/app/server/runtime.cpp
-index 20a8291..f2efa4c 100644
+index 20cf689..b99df64 100644
 --- a/app/server/runtime.cpp
 +++ b/app/server/runtime.cpp
-@@ -811,7 +811,8 @@ engine::runtime::TaskRequest ServerState::build_speech_request(const LoadedModel
+@@ -825,7 +825,8 @@ engine::runtime::TaskRequest ServerState::build_speech_request(const LoadedModel
      return minitts::server::build_speech_request(
          body,
          SpeechRequestContext{
@@ -60,7 +59,7 @@ index 20a8291..f2efa4c 100644
              model.accepts_reference_text, model.accepts_speed,
              model.accepts_speaking_rate,
              model.config.default_request_options});
-@@ -928,13 +929,29 @@ HttpResponse ServerState::handle_speech(const std::string & body_text) {
+@@ -942,13 +943,28 @@ HttpResponse ServerState::handle_speech(const std::string & body_text) {
      auto & model = require_model(body);
      const auto request = build_speech_request(model, body);
      if (body.find("stream_format") != nullptr || bool_field(body, "stream", false)) {
@@ -77,26 +76,26 @@ index 20a8291..f2efa4c 100644
      const auto timed_result = model_run_mode(model) == engine::runtime::RunMode::Streaming
          ? run_streaming_model(model, request, {}, busy_timeout_ms)
          : run_model(model, request, busy_timeout_ms);
--    const auto & audio = select_audio_output(timed_result.result);
+-    const auto & original_audio = select_audio_output(timed_result.result);
 +    const auto model_audio = select_audio_output(timed_result.result);
 +    const float speed = speech_speed(body);
-+    const auto processed_audio =
++    const auto original_audio =
 +        speed != 1.0F &&
 +                speech_speed_postprocess(model.config.family,
 +                                         model.accepts_speed,
 +                                         model.accepts_speaking_rate)
 +            ? apply_speech_speed(model_audio, speed)
 +            : model_audio;
-+    const auto & audio = processed_audio;
-     const auto response_format = engine::io::json::optional_string(body, "response_format", "wav");
-     if (response_format == "json" || response_format == "b64_json") {
-         const auto wav = encode_pcm16_wav(audio);
+     engine::audio::AudioOutputOptions output_options;
+     {
+         std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
 diff --git a/app/server/server_protocol.cpp b/app/server/server_protocol.cpp
-index cc6967b..18864e7 100644
+index 81899ea..222dbee 100644
 --- a/app/server/server_protocol.cpp
 +++ b/app/server/server_protocol.cpp
-@@ -1,8 +1,8 @@
+@@ -1,9 +1,9 @@
  #include "server_protocol.h"
+ #include "audiocpp_openapi.h"
  
 -#include "speech_option_exceptions.h"
  #include "../cli/request.h"
@@ -105,7 +104,7 @@ index cc6967b..18864e7 100644
  
  #include "engine/framework/debug/trace.h"
  #include "engine/framework/model_spec/metadata.h"
-@@ -234,11 +234,8 @@ build_speech_request(const Value &body, const SpeechRequestContext &context) {
+@@ -252,11 +252,8 @@ read_speech_request(const Value &body, const SpeechRequestContext &context) {
      if (!std::isfinite(rate) || rate <= 0.0F) {
        throw std::runtime_error("speed must be a positive finite number");
      }
@@ -119,8 +118,8 @@ index cc6967b..18864e7 100644
        if (context.accepts_speed) {
          request.options["speed"] = std::to_string(rate);
        } else {
-@@ -266,6 +263,72 @@ build_speech_request(const Value &body, const SpeechRequestContext &context) {
-   return merged;
+@@ -301,6 +298,72 @@ build_speech_request(const Value &body, const SpeechRequestContext &context) {
+   }
  }
  
 +float speech_speed(const Value &body) {
@@ -193,10 +192,10 @@ index cc6967b..18864e7 100644
    return message.find("model contract spec not found for family '") !=
               std::string_view::npos ||
 diff --git a/app/server/server_protocol.h b/app/server/server_protocol.h
-index caa2b78..93fa8de 100644
+index 0e5cc27..058dec6 100644
 --- a/app/server/server_protocol.h
 +++ b/app/server/server_protocol.h
-@@ -51,6 +51,7 @@ struct RuntimeVoicePreset {
+@@ -57,6 +57,7 @@ struct RuntimeVoicePreset {
  };
  
  struct SpeechRequestContext {
@@ -204,7 +203,7 @@ index caa2b78..93fa8de 100644
    const std::filesystem::path &request_base;
    const std::optional<std::filesystem::path> &voice_dir;
    const std::unordered_map<std::string, RuntimeVoicePreset> &voice_presets;
-@@ -64,6 +65,11 @@ struct SpeechRequestContext {
+@@ -73,6 +74,11 @@ struct SpeechRequestContext {
  engine::runtime::TaskRequest build_speech_request(
      const engine::io::json::Value &body,
      const SpeechRequestContext &context);
