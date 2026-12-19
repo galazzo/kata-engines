@@ -105,7 +105,7 @@ foreach ($t in $targets) {
         if ($t.Script -eq 'build.ps1') {
             $buildArgs.Engine = $Engine; $buildArgs.Variant = $t.Variant
             if ($CudaArchitectures) { $buildArgs.CudaArchitectures = $CudaArchitectures }
-        } else { $buildArgs.GpuTarget = $t.Variant -replace '^rocm-', '' }
+        } else { $buildArgs.Engine = $Engine; $buildArgs.GpuTarget = $t.Variant -replace '^rocm-', '' }
         $global:LASTEXITCODE = 0
         & (Join-Path $PSScriptRoot $t.Script) @buildArgs
         if ($LASTEXITCODE) { throw "$($t.Script) failed for $($t.Variant)" }
