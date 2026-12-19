@@ -45,6 +45,14 @@ if (-not $built -and -not $pending -and (git -C $script:Root rev-list --count '@
     exit 10
 }
 
+# A wrong state must stop here, not halfway through the upload of a public release.
+$names = @($built | ForEach-Object { $_.assets } | ForEach-Object { $_.name })
+$dup = @($names | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name)
+if ($dup) { throw "the same asset is listed more than once: $($dup -join ', '): build again" }
+$prefix = $Engine -replace '\.cpp$', ''
+$foreign = @($names | Where-Object { $_ -notmatch "^($([regex]::Escape($prefix))|cudart)" })
+if ($foreign) { throw "assets that do not belong to ${Engine}: $($foreign -join ', '): build again" }
+
 $repo = Get-ReleaseRepo
 $release = "$tag-kata$($state.build.revision)"
 $exists = if ($built) { Test-GhRelease $repo $release } else { $false }

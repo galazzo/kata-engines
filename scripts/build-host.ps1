@@ -121,7 +121,9 @@ foreach ($t in $targets) {
             $cudart = if ($Engine -eq 'audio.cpp') { "audio-$tag-cudart-windows-x64-cuda12.8.zip" } else { 'cudart-sd-bin-win-cu12-x64.zip' }
             Compress-Archive -Path "$pack\*" -DestinationPath (Join-Path $script:DistDir $cudart) -Force
         }
-        $assets = @(Get-ChildItem (Join-Path $script:DistDir '*.zip') | Where-Object { $_.LastWriteTime -ge $start })
+        # Only the zips of THIS variant: another variant's zip may have been rewritten meanwhile (and would be published twice).
+        $own = if ($t.Variant -eq 'cuda12') { 'cuda12|cu12|cudart' } else { [regex]::Escape($t.Variant) }
+        $assets = @(Get-ChildItem (Join-Path $script:DistDir '*.zip') | Where-Object { $_.LastWriteTime -ge $start -and $_.Name -match $own })
         if (-not $assets) { throw "the build of $($t.Variant) produced no zip in dist/" }
         if (-not $SkipSmokeTest -and $script:Engines[$Engine].Binary) { Test-Smoke $Engine $assets }
     }
